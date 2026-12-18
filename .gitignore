@@ -1,0 +1,20 @@
+# Zależności i buildy
+node_modules/
+dist/
+.vite/
+
+# Pliki środowiskowe i logi
+.env
+.env.local
+*.log
+
+# Duże pliki map i paczki offline (trzymamy je tylko lokalnie na dysku)
+server/data/*.pmtiles
+server/data/*.rd5
+server/data/*.mapack
+server/data/*.pbf
+!server/data/.gitkeep
+
+# Systemowe śmieci
+.DS_Store
+Thumbs.db

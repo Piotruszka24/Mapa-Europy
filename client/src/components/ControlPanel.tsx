@@ -1,0 +1,201 @@
+import { useState } from 'react';
+import {
+  Layers,
+  Mountain,
+  Route,
+  Server,
+  Globe,
+  RefreshCw,
+  ChevronUp,
+  ChevronDown,
+  HardDrive,
+} from 'lucide-react';
+import type { LayerVisibility, MapSourceMode, ServerStatus } from '../types/map';
+
+interface ControlPanelProps {
+  sourceMode: MapSourceMode;
+  onSourceModeChange: (mode: MapSourceMode) => void;
+  layers: LayerVisibility;
+  onToggleLayer: (layer: keyof LayerVisibility) => void;
+  serverStatus: ServerStatus | null;
+  serverError: string | null;
+  isCheckingServer: boolean;
+  onRefreshServer: () => void;
+  coords: { lng: number; lat: number; zoom: number };
+}
+
+export function ControlPanel({
+  sourceMode,
+  onSourceModeChange,
+  layers,
+  onToggleLayer,
+  serverStatus,
+  serverError,
+  isCheckingServer,
+  onRefreshServer,
+  coords,
+}: ControlPanelProps) {
+  const [expanded, setExpanded] = useState(true);
+
+  const canUseLocalPc = Boolean(serverStatus?.hasLocalBasemap);
+
+  return (
+    <div className="absolute top-3 left-3 z-10 w-80 max-w-[calc(100vw-1.5rem)] rounded-2xl bg-slate-900/90 backdrop-blur-md border border-slate-700/80 shadow-2xl text-slate-100">
+      {/* Nagłówek panelu */}
+      <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800">
+        <div className="flex items-center gap-2">
+          <Mountain className="w-5 h-5 text-emerald-400" />
+          <div>
+            <h1 className="text-sm font-semibold leading-tight">EuroMap Topo</h1>
+            <p className="text-[11px] text-slate-400">PC Hub + PWA • Europa</p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setExpanded((prev) => !prev)}
+          className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 transition"
+          aria-label={expanded ? 'Zwiń panel' : 'Rozwiń panel'}
+        >
+          {expanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+        </button>
+      </div>
+
+      {expanded && (
+        <div className="p-4 space-y-4">
+          {/* Status serwera PC */}
+          <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3 space-y-2">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-xs font-medium">
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    serverStatus ? 'bg-emerald-400' : 'bg-amber-400'
+                  }`}
+                />
+                <span>
+                  {serverStatus ? 'Serwer PC połączony' : 'Brak połączenia z PC Hub'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={onRefreshServer}
+                disabled={isCheckingServer}
+                className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200 transition disabled:opacity-50"
+                title="Odśwież status serwera PC"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isCheckingServer ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+
+            {serverError && (
+              <p className="text-[11px] text-amber-300/90 leading-snug">{serverError}</p>
+            )}
+
+            {serverStatus && (
+              <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
+                <HardDrive className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                {serverStatus.files.length > 0 ? (
+                  <span>
+                    Wykryto pliki PMTiles:{' '}
+                    <strong className="text-slate-200">{serverStatus.files.length}</strong>
+                  </span>
+                ) : (
+                  <span>Brak plików .pmtiles w server/data/ (dodamy w kolejnym etapie)</span>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Przełącznik źródła mapy */}
+          <div className="space-y-1.5">
+            <label className="text-[11px] font-medium uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+              <Layers className="w-3.5 h-3.5" />
+              Źródło podkładu
+            </label>
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-950 border border-slate-800">
+              <button
+                type="button"
+                onClick={() => onSourceModeChange('online')}
+                className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-medium transition ${
+                  sourceMode === 'online'
+                    ? 'bg-emerald-600 text-white shadow'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5" />
+                Online (Test)
+              </button>
+              <button
+                type="button"
+                onClick={() => canUseLocalPc && onSourceModeChange('pc-local')}
+                disabled={!canUseLocalPc}
+                title={
+                  canUseLocalPc
+                    ? 'Użyj lokalnego pliku PMTiles z dysku PC'
+                    : 'Wrzuć plik .pmtiles do folderu server/data/'
+                }
+                className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-medium transition ${
+                  sourceMode === 'pc-local'
+                    ? 'bg-emerald-600 text-white shadow'
+                    : canUseLocalPc
+                      ? 'text-slate-300 hover:text-white'
+                      : 'text-slate-600 cursor-not-allowed'
+                }`}
+              >
+                <Server className="w-3.5 h-3.5" />
+                Lokalny PC
+              </button>
+            </div>
+          </div>
+
+          {/* Warstwy topograficzne */}
+          <div className="space-y-2">
+            <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+              Warstwy topograficzne
+            </span>
+
+            <button
+              type="button"
+              onClick={() => onToggleLayer('trails')}
+              className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl border text-xs font-medium transition ${
+                layers.trails
+                  ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-200'
+                  : 'bg-slate-950/50 border-slate-800 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <span className="flex items-center gap-2">
+                <Route className="w-4 h-4 text-amber-400" />
+                Szlaki turystyczne Europy
+              </span>
+              <span className="text-[10px] uppercase">{layers.trails ? 'WŁ' : 'WYŁ'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleLayer('hillshade')}
+              className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl border text-xs font-medium transition ${
+                layers.hillshade
+                  ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-200'
+                  : 'bg-slate-950/50 border-slate-800 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <span className="flex items-center gap-2">
+                <Mountain className="w-4 h-4 text-sky-400" />
+                Cieniowanie terenu (Hillshade)
+              </span>
+              <span className="text-[10px] uppercase">{layers.hillshade ? 'WŁ' : 'WYŁ'}</span>
+            </button>
+          </div>
+
+          {/* Współrzędne środka mapy */}
+          <div className="pt-2 border-t border-slate-800 flex items-center justify-between text-[11px] font-mono text-slate-400">
+            <span>
+              {coords.lat.toFixed(4)}°N, {coords.lng.toFixed(4)}°E
+            </span>
+            <span>z{coords.zoom.toFixed(1)}</span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

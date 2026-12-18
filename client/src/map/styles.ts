@@ -59,8 +59,6 @@ export function getActiveDemConfig(serverStatus: ServerStatus | null): {
 
 /**
  * Górski styl wektorowy dla lokalnych plików Protomaps PMTiles.
- * Szczyty, przełęcze, schroniska i stawy są nakładane z dedykowanej warstwy TOPO POIs
- * z ostrymi ikonami HiDPI (client/src/map/icons.ts).
  */
 export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
   const baseUrl = getServerBaseUrl();
@@ -142,23 +140,29 @@ export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
         filter: ['in', ['get', 'kind'], ['literal', ['residential', 'commercial', 'industrial']]],
         paint: { 'fill-color': '#e7e2d7', 'fill-opacity': 0.7 },
       },
-      // Wody i stawy górskie (bez water-outline, żeby nie rysować szwów kafelków na jeziorach)
+      // Jeziora i stawy górskie (WYŁĄCZNIE poligony – nie zalewa potoków!)
       {
         id: 'water-fill',
         type: 'fill',
         source: 'protomaps',
         'source-layer': 'water',
+        filter: ['==', ['geometry-type'], 'Polygon'],
         paint: { 'fill-color': '#9bd0f5' },
       },
+      // Potoki, strumienie i rzeki (w Protomaps v4 linie cieków są w warstwie water)
       {
         id: 'waterway-stream',
         type: 'line',
         source: 'protomaps',
-        'source-layer': 'physical_line',
-        filter: ['in', ['get', 'kind'], ['literal', ['river', 'stream', 'canal']]],
+        'source-layer': 'water',
+        filter: ['==', ['geometry-type'], 'LineString'],
+        layout: {
+          'line-cap': 'round',
+          'line-join': 'round',
+        },
         paint: {
-          'line-color': '#60a5fa',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.7, 14, 2.2],
+          'line-color': '#5ca7db',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.7, 14, 1.8],
         },
       },
       {
@@ -279,7 +283,7 @@ export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
           'line-opacity': 0.75,
         },
       },
-      // Miejscowości i miasta (etykiety szczytów/schronisk/stawów nakłada MapView z /api/pois)
+      // Miejscowości i miasta (szczyty, przełęcze, schroniska i stawy nakłada MapView z /api/pois)
       {
         id: 'labels-places',
         type: 'symbol',

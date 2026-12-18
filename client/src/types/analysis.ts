@@ -43,6 +43,9 @@ export interface AnalyzedRoutePoint {
   highwayLabel: string;
   sacScale: string | null;
   cumulativeTimeSec: number;
+  cumulativeAscendM: number;
+  remainingAscendM: number;
+  remainingDescendM: number;
 }
 
 export interface SteepestPointInfo {

@@ -7,7 +7,7 @@ import type {
   ZoomDetailMode,
 } from '../types/map';
 import type { RouteData, Waypoint } from '../types/route';
-import type { RouteAnalysis, RouteColorMode } from '../types/analysis';
+import type { AnalyzedRoutePoint, RouteAnalysis, RouteColorMode } from '../types/analysis';
 import {
   buildLocalPcStyle,
   DETAIL_ZOOM_THRESHOLD,
@@ -31,10 +31,13 @@ interface MapViewProps {
   route: RouteData | null;
   analysis: RouteAnalysis | null;
   routeColorMode: RouteColorMode;
+  hoveredPoint: AnalyzedRoutePoint | null;
+  focusPoint: { lng: number; lat: number; seq: number } | null;
   fitBoundsTrigger: number;
   onAddWaypoint: (coords: { lng: number; lat: number }) => void;
   onMoveWaypoint: (id: string, coords: { lng: number; lat: number }) => void;
   onRemoveWaypoint: (id: string) => void;
+  onHoverPointIndexChange?: (index: number | null) => void;
   onMapCoordinatesChange?: (coords: { lng: number; lat: number; zoom: number }) => void;
   onDetailZoomAvailableChange?: (available: boolean) => void;
 }
@@ -47,6 +50,7 @@ const ROUTE_IDS = {
   shadowLayer: 'euromap-route-shadow',
   casingLayer: 'euromap-route-casing',
   lineLayer: 'euromap-route-line',
+  hitLayer: 'euromap-route-hit',
 } as const;
 
 const EMPTY_FEATURE_COLLECTION: GeoJSON.FeatureCollection = {
@@ -81,6 +85,68 @@ function createMarkerElement(index: number, total: number): HTMLDivElement {
   return el;
 }
 
+function createHoverMarkerElements(): {
+  root: HTMLDivElement;
+  badge: HTMLDivElement;
+  dot: HTMLDivElement;
+} {
+  const root = document.createElement('div');
+  root.style.pointerEvents = 'none';
+  root.style.position = 'relative';
+  root.style.display = 'flex';
+  root.style.alignItems = 'center';
+  root.style.justifyContent = 'center';
+
+  const badge = document.createElement('div');
+  badge.style.position = 'absolute';
+  badge.style.bottom = '18px';
+  badge.style.left = '50%';
+  badge.style.transform = 'translateX(-50%)';
+  badge.style.whiteSpace = 'nowrap';
+  badge.style.padding = '3px 7px';
+  badge.style.borderRadius = '9999px';
+  badge.style.backgroundColor = 'rgba(15, 23, 42, 0.92)';
+  badge.style.color = '#f8fafc';
+  badge.style.border = '1px solid rgba(148, 163, 184, 0.45)';
+  badge.style.boxShadow = '0 4px 12px rgba(0, 0, 0, 0.45)';
+  badge.style.fontSize = '11px';
+  badge.style.fontWeight = '700';
+  badge.style.fontFamily = 'system-ui, sans-serif';
+
+  const dot = document.createElement('div');
+  dot.style.width = '18px';
+  dot.style.height = '18px';
+  dot.style.borderRadius = '9999px';
+  dot.style.border = '3px solid #ffffff';
+  dot.style.boxShadow = '0 0 0 4px rgba(15, 23, 42, 0.45), 0 3px 10px rgba(0, 0, 0, 0.55)';
+
+  root.appendChild(badge);
+  root.appendChild(dot);
+  return { root, badge, dot };
+}
+
+function findNearestPointIndex(
+  points: AnalyzedRoutePoint[],
+  lng: number,
+  lat: number
+): number | null {
+  if (points.length === 0) return null;
+  const cosLat = Math.cos((lat * Math.PI) / 180);
+  let bestIdx = 0;
+  let bestDistSq = Number.POSITIVE_INFINITY;
+
+  for (let i = 0; i < points.length; i++) {
+    const dx = (points[i].lng - lng) * cosLat;
+    const dy = points[i].lat - lat;
+    const dSq = dx * dx + dy * dy;
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
 export function MapView({
   sourceMode,
   detailMode,
@@ -91,16 +157,26 @@ export function MapView({
   route,
   analysis,
   routeColorMode,
+  hoveredPoint,
+  focusPoint,
   fitBoundsTrigger,
   onAddWaypoint,
   onMoveWaypoint,
   onRemoveWaypoint,
+  onHoverPointIndexChange,
   onMapCoordinatesChange,
   onDetailZoomAvailableChange,
 }: MapViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markersRef = useRef<maplibregl.Marker[]>([]);
+  const hoverMarkerRef = useRef<{
+    marker: maplibregl.Marker;
+    badge: HTMLDivElement;
+    dot: HTMLDivElement;
+    isAttached: boolean;
+  } | null>(null);
+  const lastMapHoverIdxRef = useRef<number | null>(null);
   const isFirstStyleRun = useRef(true);
   const lastDetailZoomState = useRef<boolean | null>(null);
 
@@ -114,6 +190,7 @@ export function MapView({
   const onAddWaypointRef = useRef(onAddWaypoint);
   const onMoveWaypointRef = useRef(onMoveWaypoint);
   const onRemoveWaypointRef = useRef(onRemoveWaypoint);
+  const onHoverPointIndexChangeRef = useRef(onHoverPointIndexChange);
   const onMapCoordinatesChangeRef = useRef(onMapCoordinatesChange);
   const onDetailZoomAvailableChangeRef = useRef(onDetailZoomAvailableChange);
 
@@ -127,6 +204,7 @@ export function MapView({
   onAddWaypointRef.current = onAddWaypoint;
   onMoveWaypointRef.current = onMoveWaypoint;
   onRemoveWaypointRef.current = onRemoveWaypoint;
+  onHoverPointIndexChangeRef.current = onHoverPointIndexChange;
   onMapCoordinatesChangeRef.current = onMapCoordinatesChange;
   onDetailZoomAvailableChangeRef.current = onDetailZoomAvailableChange;
 
@@ -203,6 +281,21 @@ export function MapView({
     } else {
       map.setPaintProperty(ROUTE_IDS.lineLayer, 'line-color', lineColorPaint);
     }
+
+    // Niewidoczna szersza warstwa trafień (24 px) do płynnego najeżdżania myszką na trasę
+    if (!map.getLayer(ROUTE_IDS.hitLayer)) {
+      map.addLayer({
+        id: ROUTE_IDS.hitLayer,
+        type: 'line',
+        source: ROUTE_IDS.source,
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: {
+          'line-color': '#000000',
+          'line-width': 24,
+          'line-opacity': 0,
+        },
+      });
+    }
   }, []);
 
   const ensureTopoPoiLayers = useCallback((map: maplibregl.Map) => {
@@ -216,7 +309,6 @@ export function MapView({
       });
     }
 
-    // 1. Stawy i jeziora górskie
     if (!map.getLayer(OVERLAY_IDS.topoWaterLabelLayer)) {
       map.addLayer({
         id: OVERLAY_IDS.topoWaterLabelLayer,
@@ -239,7 +331,6 @@ export function MapView({
       });
     }
 
-    // 2. Przełęcze
     if (!map.getLayer(OVERLAY_IDS.topoPassLayer)) {
       map.addLayer({
         id: OVERLAY_IDS.topoPassLayer,
@@ -272,7 +363,6 @@ export function MapView({
       });
     }
 
-    // 3. Punkty widokowe
     if (!map.getLayer(OVERLAY_IDS.topoViewpointLayer)) {
       map.addLayer({
         id: OVERLAY_IDS.topoViewpointLayer,
@@ -299,7 +389,6 @@ export function MapView({
       });
     }
 
-    // 4. Szczyty (ikona trójkąta HiDPI + nazwa + dokładna wysokość)
     if (!map.getLayer(OVERLAY_IDS.topoPeakLayer)) {
       map.addLayer({
         id: OVERLAY_IDS.topoPeakLayer,
@@ -332,7 +421,6 @@ export function MapView({
       });
     }
 
-    // 5. Schroniska górskie (czerwona ikona domku HiDPI + wyraźna nazwa)
     if (!map.getLayer(OVERLAY_IDS.topoHutLayer)) {
       map.addLayer({
         id: OVERLAY_IDS.topoHutLayer,
@@ -560,6 +648,30 @@ export function MapView({
       onAddWaypointRef.current({ lng: e.lngLat.lng, lat: e.lngLat.lat });
     });
 
+    // Synchronizacja Mapa -> Wykres (najechanie na linię trasy podświetla punkt na wykresie)
+    map.on('mousemove', ROUTE_IDS.hitLayer, (e) => {
+      const currentPoints = analysisRef.current?.points;
+      if (!currentPoints || currentPoints.length === 0) return;
+
+      if (!isPlanningModeRef.current) {
+        map.getCanvas().style.cursor = 'pointer';
+      }
+
+      const idx = findNearestPointIndex(currentPoints, e.lngLat.lng, e.lngLat.lat);
+      if (idx !== lastMapHoverIdxRef.current) {
+        lastMapHoverIdxRef.current = idx;
+        onHoverPointIndexChangeRef.current?.(idx);
+      }
+    });
+
+    map.on('mouseleave', ROUTE_IDS.hitLayer, () => {
+      map.getCanvas().style.cursor = isPlanningModeRef.current ? 'crosshair' : '';
+      if (lastMapHoverIdxRef.current !== null) {
+        lastMapHoverIdxRef.current = null;
+        onHoverPointIndexChangeRef.current?.(null);
+      }
+    });
+
     const syncDetailZoomState = () => {
       const available = map.getZoom() >= DETAIL_ZOOM_THRESHOLD;
       if (lastDetailZoomState.current !== available) {
@@ -587,10 +699,15 @@ export function MapView({
     return () => {
       markersRef.current.forEach((m) => m.remove());
       markersRef.current = [];
+      if (hoverMarkerRef.current) {
+        hoverMarkerRef.current.marker.remove();
+        hoverMarkerRef.current = null;
+      }
       map.remove();
       mapRef.current = null;
       isFirstStyleRun.current = true;
       lastDetailZoomState.current = null;
+      lastMapHoverIdxRef.current = null;
     };
   }, [applyOverlays]);
 
@@ -673,6 +790,59 @@ export function MapView({
       map.once('load', () => ensureRouteLayers(map));
     }
   }, [route, analysis, routeColorMode, ensureRouteLayers]);
+
+  // Synchronizacja Wykres -> Mapa: znacznik aktywnego punktu trasy z etykietą % i m n.p.m.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (!hoveredPoint) {
+      if (hoverMarkerRef.current?.isAttached) {
+        hoverMarkerRef.current.marker.remove();
+        hoverMarkerRef.current.isAttached = false;
+      }
+      return;
+    }
+
+    if (!hoverMarkerRef.current) {
+      const { root, badge, dot } = createHoverMarkerElements();
+      const marker = new maplibregl.Marker({ element: root, anchor: 'center' });
+      hoverMarkerRef.current = { marker, badge, dot, isAttached: false };
+    }
+
+    const { marker, badge, dot } = hoverMarkerRef.current;
+    const sign = hoveredPoint.gradePercent > 0 ? '+' : '';
+    const dotColor =
+      routeColorMode === 'slope'
+        ? hoveredPoint.color
+        : route?.profile === 'car'
+          ? '#2563eb'
+          : '#9333ea';
+
+    dot.style.backgroundColor = dotColor;
+    badge.textContent = `${sign}${hoveredPoint.gradePercent.toFixed(1)}% • ${Math.round(
+      hoveredPoint.smoothedEle
+    )} m`;
+
+    marker.setLngLat([hoveredPoint.lng, hoveredPoint.lat]);
+    if (!hoverMarkerRef.current.isAttached) {
+      marker.addTo(map);
+      hoverMarkerRef.current.isAttached = true;
+    }
+  }, [hoveredPoint, routeColorMode, route?.profile]);
+
+  // Płynne wycentrowanie mapy po kliknięciu w wybrany punkt na wykresie
+  useEffect(() => {
+    if (!focusPoint) return;
+    const map = mapRef.current;
+    if (!map) return;
+
+    map.easeTo({
+      center: [focusPoint.lng, focusPoint.lat],
+      zoom: Math.max(map.getZoom(), 14),
+      duration: 450,
+    });
+  }, [focusPoint]);
 
   // Markery 1, 2, 3...
   useEffect(() => {

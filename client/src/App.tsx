@@ -3,7 +3,7 @@ import { Mountain, Map as MapIcon } from 'lucide-react';
 import { MapView } from './components/MapView';
 import { ControlPanel } from './components/ControlPanel';
 import { RoutePanel } from './components/RoutePanel';
-import { SlopeLegend } from './components/SlopeLegend';
+import { ElevationChart } from './components/ElevationChart';
 import { fetchServerStatus } from './services/serverApi';
 import { calculateRoute } from './services/brouterApi';
 import { reverseGeocode } from './services/geocodeApi';
@@ -15,7 +15,7 @@ import type {
   ZoomDetailMode,
 } from './types/map';
 import type { RouteData, RoutingProfile, Waypoint } from './types/route';
-import type { RouteColorMode } from './types/analysis';
+import type { AnalyzedRoutePoint, RouteColorMode } from './types/analysis';
 
 function createWaypointId(): string {
   return `wp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -40,12 +40,25 @@ export default function App() {
   const [waypoints, setWaypoints] = useState<Waypoint[]>([]);
   const [route, setRoute] = useState<RouteData | null>(null);
   const [routeColorMode, setRouteColorMode] = useState<RouteColorMode>('slope');
+  const [hoveredPointIndex, setHoveredPointIndex] = useState<number | null>(null);
+  const [focusPoint, setFocusPoint] = useState<{ lng: number; lat: number; seq: number } | null>(
+    null
+  );
   const [isRouting, setIsRouting] = useState(false);
   const [routingError, setRoutingError] = useState<string | null>(null);
   const [fitBoundsTrigger, setFitBoundsTrigger] = useState(0);
 
-  // Lokalna analiza nachylenia (%) i czasu Toblera – przelicza się natychmiast w przeglądarce
   const analysis = useMemo(() => (route ? analyzeRoute(route) : null), [route]);
+
+  const hoveredPoint = useMemo(() => {
+    if (!analysis || hoveredPointIndex === null) return null;
+    return analysis.points[hoveredPointIndex] ?? null;
+  }, [analysis, hoveredPointIndex]);
+
+  // Reset aktywnego punktu podglądu po przeliczeniu lub wyczyszczeniu trasy
+  useEffect(() => {
+    setHoveredPointIndex(null);
+  }, [route]);
 
   const checkServer = useCallback(async () => {
     setIsCheckingServer(true);
@@ -147,6 +160,15 @@ export default function App() {
     setWaypoints([]);
     setRoute(null);
     setRoutingError(null);
+    setHoveredPointIndex(null);
+  }, []);
+
+  const handleSelectChartPoint = useCallback((point: AnalyzedRoutePoint) => {
+    setFocusPoint((prev) => ({
+      lng: point.lng,
+      lat: point.lat,
+      seq: (prev?.seq ?? 0) + 1,
+    }));
   }, []);
 
   return (
@@ -161,10 +183,13 @@ export default function App() {
         route={route}
         analysis={analysis}
         routeColorMode={routeColorMode}
+        hoveredPoint={hoveredPoint}
+        focusPoint={focusPoint}
         fitBoundsTrigger={fitBoundsTrigger}
         onAddWaypoint={handleAddWaypoint}
         onMoveWaypoint={handleMoveWaypoint}
         onRemoveWaypoint={handleRemoveWaypoint}
+        onHoverPointIndexChange={setHoveredPointIndex}
         onMapCoordinatesChange={setCoords}
         onDetailZoomAvailableChange={setIsDetailZoomAvailable}
       />
@@ -199,9 +224,16 @@ export default function App() {
         </div>
       )}
 
-      {/* Legenda nachylenia % i szybki przełącznik koloru trasy */}
+      {/* Zwijany dolny panel: wykres profilu wysokości i nachylenia + zintegrowana legenda */}
       {analysis && analysis.totalDistanceM > 0 && (
-        <SlopeLegend colorMode={routeColorMode} onColorModeChange={setRouteColorMode} />
+        <ElevationChart
+          analysis={analysis}
+          colorMode={routeColorMode}
+          onColorModeChange={setRouteColorMode}
+          hoveredPointIndex={hoveredPointIndex}
+          onHoverPointChange={setHoveredPointIndex}
+          onSelectPoint={handleSelectChartPoint}
+        />
       )}
 
       <ControlPanel

@@ -191,7 +191,8 @@ function extractRouteMetadata(route: RouteData): {
 } {
   const props = route.geojson?.features?.[0]?.properties as Record<string, unknown> | undefined;
   const rawTime = props?.['total-time'];
-  const parsedTime = typeof rawTime === 'string' || typeof rawTime === 'number' ? Number(rawTime) : NaN;
+  const parsedTime =
+    typeof rawTime === 'string' || typeof rawTime === 'number' ? Number(rawTime) : NaN;
 
   return {
     valhallaTimeSec: Number.isFinite(parsedTime) && parsedTime > 0 ? parsedTime : null,
@@ -269,7 +270,6 @@ export function analyzeRoute(route: RouteData): RouteAnalysis {
 
   const totalDistanceM = cumDist[n - 1];
 
-  // Parametry wygładzania i okna bazowego nachylenia dopasowane do profilu
   const isCar = route.profile === 'car';
   const smoothSigmaM = isCar ? 28 : 16;
   const smoothRadiusM = isCar ? 60 : 36;
@@ -277,7 +277,10 @@ export function analyzeRoute(route: RouteData): RouteAnalysis {
 
   const smoothedEle = smoothElevationsByDistance(cumDist, rawEle, smoothSigmaM, smoothRadiusM);
 
-  // Min / max oraz suma podejść i zejść z histerezą 2 m (bez szumu DEM)
+  // Min / max oraz skumulowane podejścia i zejścia z histerezą 2 m (dla tooltipu "pozostałe podejście")
+  const cumAscend = new Array<number>(n).fill(0);
+  const cumDescend = new Array<number>(n).fill(0);
+
   let minEleM = smoothedEle[0];
   let maxEleM = smoothedEle[0];
   let totalAscendM = 0;
@@ -297,12 +300,18 @@ export function analyzeRoute(route: RouteData): RouteAnalysis {
       totalDescendM += -diff;
       refEle = e;
     }
+    cumAscend[i] = totalAscendM;
+    cumDescend[i] = totalDescendM;
   }
   const tailDiff = smoothedEle[n - 1] - refEle;
-  if (tailDiff > 0) totalAscendM += tailDiff;
-  else if (tailDiff < 0) totalDescendM += -tailDiff;
+  if (tailDiff > 0) {
+    totalAscendM += tailDiff;
+    cumAscend[n - 1] = totalAscendM;
+  } else if (tailDiff < 0) {
+    totalDescendM += -tailDiff;
+    cumDescend[n - 1] = totalDescendM;
+  }
 
-  // Analiza każdego odcinka: nachylenie %, rozkład przedziałów, Tobler, nawierzchnie
   const uphillMap = new Map<SlopeBucketId, number>(SLOPE_BUCKET_DEFS.map((b) => [b.id, 0]));
   const downhillMap = new Map<SlopeBucketId, number>(SLOPE_BUCKET_DEFS.map((b) => [b.id, 0]));
   const surfaceMap = new Map<string, { label: string; distanceM: number }>();
@@ -316,8 +325,6 @@ export function analyzeRoute(route: RouteData): RouteAnalysis {
   let toblerTotalSec = 0;
 
   const analyzedPoints: AnalyzedRoutePoint[] = new Array(n);
-
-  // Obliczamy nachylenia dla odcinków 1..n-1
   const segGrades = new Array<number>(n).fill(0);
 
   for (let i = 1; i < n; i++) {
@@ -360,9 +367,12 @@ export function analyzeRoute(route: RouteData): RouteAnalysis {
     highwayLabel: srcPoints[0].highwayLabel ?? 'Ścieżka',
     sacScale: srcPoints[0].sacScale ?? null,
     cumulativeTimeSec: 0,
+    cumulativeAscendM: 0,
+    remainingAscendM: Math.round(totalAscendM),
+    remainingDescendM: Math.round(totalDescendM),
   };
 
-  // Punkty 1..n-1 oraz budowanie zmergowanych segmentów GeoJSON do kolorowania na mapie
+  // Punkty 1..n-1 oraz zmergowane segmenty GeoJSON dla MapLibre
   const features: GeoJSON.Feature<GeoJSON.LineString>[] = [];
   let activeCoords: Array<[number, number]> | null = null;
   let activeColor = '';
@@ -399,13 +409,11 @@ export function analyzeRoute(route: RouteData): RouteAnalysis {
     const grade = segGrades[i];
     const { bucketId, direction, color } = getSlopeColor(grade);
 
-    // Czas wg funkcji Toblera
     if (d > 0) {
       const speedKmh = computeToblerSpeedKmh(grade, pt.sacScale ?? null);
       toblerTotalSec += ((d / 1000) / speedKmh) * 3600;
     }
 
-    // Statystyki rozkładu nachylenia
     if (d > 0) {
       if (direction === 'uphill') {
         uphillDistanceM += d;
@@ -437,7 +445,6 @@ export function analyzeRoute(route: RouteData): RouteAnalysis {
         }
       }
 
-      // Nawierzchnie
       const surfKey = pt.surface || 'unknown';
       const surfLabel = pt.surfaceLabel || 'Nieznana';
       const prevSurf = surfaceMap.get(surfKey);
@@ -466,9 +473,11 @@ export function analyzeRoute(route: RouteData): RouteAnalysis {
       highwayLabel: pt.highwayLabel ?? 'Ścieżka',
       sacScale: pt.sacScale ?? null,
       cumulativeTimeSec: toblerTotalSec,
+      cumulativeAscendM: Math.round(cumAscend[i]),
+      remainingAscendM: Math.max(0, Math.round(totalAscendM - cumAscend[i])),
+      remainingDescendM: Math.max(0, Math.round(totalDescendM - cumDescend[i])),
     };
 
-    // Łączenie sąsiednich odcinków tego samego koloru w płynne linie GeoJSON
     if (activeCoords && color === activeColor) {
       activeCoords.push([pt.lng, pt.lat]);
       activeGradeSum += grade * d;
@@ -489,7 +498,6 @@ export function analyzeRoute(route: RouteData): RouteAnalysis {
   }
   flushSegmentFeature(totalDistanceM);
 
-  // Dla profilu Samochód skalujemy cumulativeTimeSec proporcjonalnie do czasu z Valhalli
   const carDurationSec = meta.valhallaTimeSec ?? Math.round((totalDistanceM / 1000 / 60) * 3600);
   if (isCar && totalDistanceM > 0) {
     for (let i = 0; i < n; i++) {

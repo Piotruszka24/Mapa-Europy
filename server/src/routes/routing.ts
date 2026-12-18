@@ -1,8 +1,8 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { LocalDemService } from '../services/demService.js';
 
-const VALHALLA_BASE_URL = (
-  process.env.VALHALLA_URL ?? 'https://valhalla1.openstreetmap.de'
-).replace(/\/+$/, '');
+const LOCAL_VALHALLA_URL = (process.env.VALHALLA_URL ?? 'http://localhost:8002').replace(/\/+$/, '');
+const ONLINE_VALHALLA_URL = 'https://valhalla1.openstreetmap.de';
 
 const ALLOWED_PROFILES = new Set(['hiking', 'car']);
 const LONLATS_REGEX = /^-?\d+(\.\d+)?,-?\d+(\.\d+)?(\|-?\d+(\.\d+)?,-?\d+(\.\d+)?)+$/;
@@ -15,8 +15,8 @@ interface RouteQuery {
 interface ValhallaLeg {
   shape: string;
   summary: {
-    length: number; // km
-    time: number; // sec
+    length: number;
+    time: number;
   };
 }
 
@@ -29,7 +29,6 @@ interface ValhallaRouteResponse {
     };
   };
   error?: string;
-  error_code?: number;
 }
 
 interface ValhallaHeightResponse {
@@ -40,12 +39,47 @@ interface ValhallaTraceEdge {
   surface?: string;
   use?: string;
   road_class?: string;
-  length?: number; // km
+  length?: number;
   sac_scale?: number | string;
 }
 
 interface ValhallaTraceResponse {
   edges?: ValhallaTraceEdge[];
+}
+
+// Krótki cache dostępności lokalnej Valhalli (żeby każde kliknięcie nie czekało na timeout)
+let lastLocalCheckTs = 0;
+let isLocalValhallaUp = false;
+
+export async function checkValhallaStatus(force = false): Promise<{
+  mode: 'local' | 'online';
+  url: string;
+}> {
+  const now = Date.now();
+  if (!force && now - lastLocalCheckTs < 20_000) {
+    return {
+      mode: isLocalValhallaUp ? 'local' : 'online',
+      url: isLocalValhallaUp ? LOCAL_VALHALLA_URL : ONLINE_VALHALLA_URL,
+    };
+  }
+
+  lastLocalCheckTs = now;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 1200);
+
+  try {
+    const res = await fetch(`${LOCAL_VALHALLA_URL}/status`, { signal: controller.signal });
+    isLocalValhallaUp = res.ok;
+  } catch {
+    isLocalValhallaUp = false;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+
+  return {
+    mode: isLocalValhallaUp ? 'local' : 'online',
+    url: isLocalValhallaUp ? LOCAL_VALHALLA_URL : ONLINE_VALHALLA_URL,
+  };
 }
 
 function decodePolyline6(encoded: string): Array<[number, number]> {
@@ -167,7 +201,7 @@ async function postJson<T>(url: string, body: unknown, timeoutMs: number): Promi
       body: JSON.stringify(body),
     });
 
-    const data = (await res.json().catch(() => null)) as T & { error?: string } | null;
+    const data = (await res.json().catch(() => null)) as (T & { error?: string }) | null;
     if (!res.ok) {
       throw new Error(data?.error || `Valhalla zwróciła błąd HTTP ${res.status}`);
     }
@@ -180,7 +214,10 @@ async function postJson<T>(url: string, body: unknown, timeoutMs: number): Promi
   }
 }
 
-export async function registerRoutingRoutes(app: FastifyInstance) {
+export async function registerRoutingRoutes(
+  app: FastifyInstance,
+  demService: LocalDemService
+) {
   app.get(
     '/api/route',
     async (req: FastifyRequest<{ Querystring: RouteQuery }>, reply: FastifyReply) => {
@@ -221,19 +258,42 @@ export async function registerRoutingRoutes(app: FastifyInstance) {
             },
           };
 
+      const routeBody = {
+        locations,
+        costing,
+        costing_options: costingOptions,
+        units: 'kilometers',
+        language: 'pl-PL',
+      };
+
+      // Wybór instancji Valhalla: lokalna w Dockerze z automatycznym fallbackiem na online
+      let activeValhalla = await checkValhallaStatus();
+      let routeRes: ValhallaRouteResponse;
+
       try {
-        // 1. Wyznaczenie trasy przez Valhallę (z natywną obsługą jednokierunkowych szlaków)
-        const routeRes = await postJson<ValhallaRouteResponse>(
-          `${VALHALLA_BASE_URL}/route`,
-          {
-            locations,
-            costing,
-            costing_options: costingOptions,
-            units: 'kilometers',
-            language: 'pl-PL',
-          },
-          20000
-        );
+        try {
+          routeRes = await postJson<ValhallaRouteResponse>(
+            `${activeValhalla.url}/route`,
+            routeBody,
+            20_000
+          );
+        } catch (localErr) {
+          // Jeśli lokalna Valhalla nie miała kafelków dla tego regionu lub padła -> fallback na online
+          if (activeValhalla.mode === 'local') {
+            app.log.warn(
+              { err: localErr },
+              'Lokalna Valhalla nie wyznaczyła trasy (np. poza regionem PBF) – przełączam na Valhalla Online.'
+            );
+            activeValhalla = { mode: 'online', url: ONLINE_VALHALLA_URL };
+            routeRes = await postJson<ValhallaRouteResponse>(
+              `${ONLINE_VALHALLA_URL}/route`,
+              routeBody,
+              20_000
+            );
+          } else {
+            throw localErr;
+          }
+        }
 
         const trip = routeRes.trip;
         if (!trip || !trip.legs?.length) {
@@ -244,27 +304,33 @@ export async function registerRoutingRoutes(app: FastifyInstance) {
 
         const totalDistanceM = Math.round((trip.summary.length ?? 0) * 1000);
         const totalTimeSec = Math.round(trip.summary.time ?? 0);
-
-        // 2. Równoległe pobranie wysokości 3D (/height) oraz nawierzchni (/trace_attributes) dla odcinków
         const shouldFetchAttributes = totalDistanceM <= 180_000;
 
+        // Pobranie wysokości (fallback SRTM) i metadanych odcinków
         const legResults = await Promise.all(
           trip.legs.map(async (leg) => {
             const coords2D = decodePolyline6(leg.shape);
 
-            const heightPromise = postJson<ValhallaHeightResponse>(
-              `${VALHALLA_BASE_URL}/height`,
-              {
-                encoded_polyline: leg.shape,
-                shape_format: 'polyline6',
-                range: true,
-              },
-              10000
-            ).catch(() => null);
+            // Sprawdzamy czy wszystkie punkty odcinka mieszczą się w lokalnym DEM LiDAR
+            const fullyCoveredByLocalDem =
+              demService.hasDem() &&
+              coords2D.every(([lon, lat]) => demService.isInsideBounds(lon, lat));
+
+            const heightPromise = fullyCoveredByLocalDem
+              ? Promise.resolve(null)
+              : postJson<ValhallaHeightResponse>(
+                  `${activeValhalla.url}/height`,
+                  {
+                    encoded_polyline: leg.shape,
+                    shape_format: 'polyline6',
+                    range: true,
+                  },
+                  10_000
+                ).catch(() => null);
 
             const attrsPromise = shouldFetchAttributes
               ? postJson<ValhallaTraceResponse>(
-                  `${VALHALLA_BASE_URL}/trace_attributes`,
+                  `${activeValhalla.url}/trace_attributes`,
                   {
                     encoded_polyline: leg.shape,
                     shape_format: 'polyline6',
@@ -282,7 +348,7 @@ export async function registerRoutingRoutes(app: FastifyInstance) {
                       action: 'include',
                     },
                   },
-                  7000
+                  7_000
                 ).catch(() => null)
               : Promise.resolve(null);
 
@@ -291,24 +357,38 @@ export async function registerRoutingRoutes(app: FastifyInstance) {
           })
         );
 
-        // 3. Złożenie pełnych współrzędnych 3D [lon, lat, ele] i tabeli metadanych odcinków
         const coords3D: Array<[number, number, number]> = [];
         const messages: string[][] = [['Distance', 'Elevation', 'WayTags']];
 
         let lastEle = 0;
+        let localDemHits = 0;
 
         for (let legIdx = 0; legIdx < legResults.length; legIdx++) {
           const { leg, coords2D, heightRes, attrsRes } = legResults[legIdx];
-          const heights = heightRes?.range_height ?? [];
+          const srtmHeights = heightRes?.range_height ?? [];
+
+          // Jeśli mamy lokalny DEM LiDAR, próbkujemy wysokości z naszego pliku PMTiles
+          const localElevations = demService.hasDem()
+            ? await demService.sampleBatch(coords2D)
+            : null;
 
           for (let i = 0; i < coords2D.length; i++) {
-            // Pomijamy zduplikowany punkt stykowy między kolejnymi odcinkami
             if (legIdx > 0 && i === 0) continue;
 
-            const rawEle = heights[i]?.[1];
-            const ele = typeof rawEle === 'number' && !Number.isNaN(rawEle) ? rawEle : lastEle;
-            lastEle = ele;
+            const localEle = localElevations?.[i];
+            const srtmEle = srtmHeights[i]?.[1];
 
+            let ele: number;
+            if (typeof localEle === 'number' && !Number.isNaN(localEle)) {
+              ele = localEle;
+              localDemHits++;
+            } else if (typeof srtmEle === 'number' && !Number.isNaN(srtmEle)) {
+              ele = srtmEle;
+            } else {
+              ele = lastEle;
+            }
+
+            lastEle = ele;
             coords3D.push([coords2D[i][0], coords2D[i][1], ele]);
           }
 
@@ -327,7 +407,6 @@ export async function registerRoutingRoutes(app: FastifyInstance) {
               messages.push([String(distM), String(Math.round(lastEle)), tagParts.join(' ')]);
             }
           } else {
-            // Fallback metadanych dla bardzo długich tras samochodowych
             const legDistM = Math.round((leg.summary.length ?? 0) * 1000);
             const fallbackTags = isCar
               ? 'highway=primary surface=asphalt'
@@ -336,12 +415,18 @@ export async function registerRoutingRoutes(app: FastifyInstance) {
           }
         }
 
-        // Obliczenie przefiltrowanego podejścia z 3D
         let ascendM = 0;
         for (let i = 1; i < coords3D.length; i++) {
           const diff = coords3D[i][2] - coords3D[i - 1][2];
           if (diff > 0) ascendM += diff;
         }
+
+        const elevationSource =
+          localDemHits === coords3D.length && coords3D.length > 0
+            ? 'local-dem'
+            : localDemHits > 0
+              ? 'hybrid-dem'
+              : 'valhalla-srtm';
 
         const geojson = {
           type: 'FeatureCollection',
@@ -352,6 +437,8 @@ export async function registerRoutingRoutes(app: FastifyInstance) {
                 'track-length': String(totalDistanceM),
                 'filtered ascend': String(Math.round(ascendM)),
                 'total-time': String(totalTimeSec),
+                'routing-engine': activeValhalla.mode,
+                'elevation-source': elevationSource,
                 messages,
               },
               geometry: {

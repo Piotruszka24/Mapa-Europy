@@ -25,6 +25,7 @@ export default function App() {
   const [layers, setLayers] = useState<LayerVisibility>({
     trails: true,
     hillshade: true,
+    contours: true,
   });
   const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null);
   const [serverError, setServerError] = useState<string | null>(null);

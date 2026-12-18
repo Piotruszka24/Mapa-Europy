@@ -1,0 +1,16 @@
+services:
+  valhalla:
+    image: ghcr.io/gis-ops/docker-valhalla/valhalla:latest
+    container_name: euromap-valhalla
+    ports:
+      - "8002:8002"
+    volumes:
+      - ./valhalla-data:/custom_files
+    environment:
+      - use_tiles_ignore_pbf=True
+      - build_elevation=True
+      - build_admins=True
+      - build_time_zones=True
+      - serve_tiles=True
+      - force_rebuild=False
+    restart: unless-stopped

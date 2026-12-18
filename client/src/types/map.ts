@@ -11,12 +11,25 @@ export interface ServerMapFile {
   url: string;
 }
 
+export interface ServerDemInfo {
+  available: boolean;
+  filename: string | null;
+  minZoom: number;
+  maxZoom: number;
+  bounds: [number, number, number, number] | null;
+}
+
 export interface ServerStatus {
   status: 'ok';
   dataDir: string;
   hasLocalBasemap: boolean;
   hasLocalTrails: boolean;
   hasLocalDem: boolean;
+  demInfo?: ServerDemInfo;
+  valhalla?: {
+    mode: 'local' | 'online';
+    url: string;
+  };
   detected: {
     basemap: string | null;
     trails: string | null;
@@ -28,4 +41,5 @@ export interface ServerStatus {
 export interface LayerVisibility {
   trails: boolean;
   hillshade: boolean;
+  contours: boolean;
 }

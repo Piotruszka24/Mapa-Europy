@@ -10,12 +10,14 @@ import type { RouteData, Waypoint } from '../types/route';
 import {
   buildLocalPcStyle,
   DETAIL_ZOOM_THRESHOLD,
+  getActiveDemConfig,
   ONLINE_BASEMAP_STYLE_URL,
-  ONLINE_DEM_TILE_URL,
   ONLINE_OUTDOOR_HD_TILE_URL,
   ONLINE_TRAILS_TILE_URL,
   OVERLAY_IDS,
 } from '../map/styles';
+import { getContourProtocolUrl } from '../map/protocols';
+import { registerTopoIcons, TOPO_ICON_IDS } from '../map/icons';
 import { getServerBaseUrl } from '../services/serverApi';
 
 interface MapViewProps {
@@ -177,36 +179,181 @@ export function MapView({
     }
   }, []);
 
+  const ensureTopoPoiLayers = useCallback((map: maplibregl.Map) => {
+    const baseUrl = getServerBaseUrl();
+    registerTopoIcons(map);
+
+    if (!map.getSource(OVERLAY_IDS.topoPoisSource)) {
+      map.addSource(OVERLAY_IDS.topoPoisSource, {
+        type: 'geojson',
+        data: `${baseUrl}/api/pois`,
+      });
+    }
+
+    // 1. Stawy i jeziora górskie
+    if (!map.getLayer(OVERLAY_IDS.topoWaterLabelLayer)) {
+      map.addLayer({
+        id: OVERLAY_IDS.topoWaterLabelLayer,
+        type: 'symbol',
+        source: OVERLAY_IDS.topoPoisSource,
+        minzoom: 12,
+        filter: ['==', ['get', 'kind'], 'water'],
+        layout: {
+          'symbol-sort-key': ['get', 'sortKey'],
+          'text-field': ['get', 'name'],
+          'text-font': ['Noto Sans Regular'],
+          'text-size': ['interpolate', ['linear'], ['zoom'], 12, 10, 15, 12.5],
+          'text-max-width': 9,
+        },
+        paint: {
+          'text-color': '#0c4a6e',
+          'text-halo-color': 'rgba(255, 255, 255, 0.9)',
+          'text-halo-width': 1.8,
+        },
+      });
+    }
+
+    // 2. Przełęcze
+    if (!map.getLayer(OVERLAY_IDS.topoPassLayer)) {
+      map.addLayer({
+        id: OVERLAY_IDS.topoPassLayer,
+        type: 'symbol',
+        source: OVERLAY_IDS.topoPoisSource,
+        minzoom: 12.5,
+        filter: ['==', ['get', 'kind'], 'pass'],
+        layout: {
+          'symbol-sort-key': ['get', 'sortKey'],
+          'icon-image': TOPO_ICON_IDS.pass,
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 12.5, 0.75, 15, 0.95],
+          'text-field': [
+            'case',
+            ['!=', ['get', 'ele'], null],
+            ['concat', ['get', 'name'], '\n', ['to-string', ['get', 'ele']]],
+            ['get', 'name'],
+          ],
+          'text-font': ['Noto Sans Regular'],
+          'text-size': ['interpolate', ['linear'], ['zoom'], 12.5, 10, 15, 11.5],
+          'text-anchor': 'top',
+          'text-offset': [0, 0.65],
+          'text-line-height': 1.1,
+          'text-max-width': 10,
+        },
+        paint: {
+          'text-color': '#44403c',
+          'text-halo-color': 'rgba(255, 255, 255, 0.92)',
+          'text-halo-width': 1.8,
+        },
+      });
+    }
+
+    // 3. Punkty widokowe
+    if (!map.getLayer(OVERLAY_IDS.topoViewpointLayer)) {
+      map.addLayer({
+        id: OVERLAY_IDS.topoViewpointLayer,
+        type: 'symbol',
+        source: OVERLAY_IDS.topoPoisSource,
+        minzoom: 13.5,
+        filter: ['==', ['get', 'kind'], 'viewpoint'],
+        layout: {
+          'symbol-sort-key': ['get', 'sortKey'],
+          'icon-image': TOPO_ICON_IDS.viewpoint,
+          'icon-size': 0.85,
+          'text-field': ['get', 'name'],
+          'text-font': ['Noto Sans Regular'],
+          'text-size': 10.5,
+          'text-anchor': 'top',
+          'text-offset': [0, 0.75],
+          'text-max-width': 9,
+        },
+        paint: {
+          'text-color': '#0369a1',
+          'text-halo-color': 'rgba(255, 255, 255, 0.92)',
+          'text-halo-width': 1.6,
+        },
+      });
+    }
+
+    // 4. Szczyty (ikona trójkąta HiDPI + nazwa + dokładna wysokość z OSM)
+    if (!map.getLayer(OVERLAY_IDS.topoPeakLayer)) {
+      map.addLayer({
+        id: OVERLAY_IDS.topoPeakLayer,
+        type: 'symbol',
+        source: OVERLAY_IDS.topoPoisSource,
+        minzoom: 10.5,
+        filter: ['==', ['get', 'kind'], 'peak'],
+        layout: {
+          'symbol-sort-key': ['get', 'sortKey'],
+          'icon-image': TOPO_ICON_IDS.peak,
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 10.5, 0.68, 14, 0.95],
+          'text-field': [
+            'case',
+            ['!=', ['get', 'ele'], null],
+            ['concat', ['get', 'name'], '\n', ['to-string', ['get', 'ele']]],
+            ['get', 'name'],
+          ],
+          'text-font': ['Noto Sans Regular'],
+          'text-size': ['interpolate', ['linear'], ['zoom'], 10.5, 10, 14, 12.5],
+          'text-anchor': 'top',
+          'text-offset': [0, 0.72],
+          'text-line-height': 1.12,
+          'text-max-width': 11,
+        },
+        paint: {
+          'text-color': '#1c1917',
+          'text-halo-color': 'rgba(255, 255, 255, 0.95)',
+          'text-halo-width': 2.2,
+        },
+      });
+    }
+
+    // 5. Schroniska górskie (czerwona ikona domku HiDPI + wyraźna nazwa)
+    if (!map.getLayer(OVERLAY_IDS.topoHutLayer)) {
+      map.addLayer({
+        id: OVERLAY_IDS.topoHutLayer,
+        type: 'symbol',
+        source: OVERLAY_IDS.topoPoisSource,
+        minzoom: 11,
+        filter: ['==', ['get', 'kind'], 'hut'],
+        layout: {
+          'symbol-sort-key': ['get', 'sortKey'],
+          'icon-image': TOPO_ICON_IDS.hut,
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 11, 0.72, 14, 0.95],
+          'text-field': ['get', 'name'],
+          'text-font': ['Noto Sans Regular'],
+          'text-size': ['interpolate', ['linear'], ['zoom'], 11, 10.5, 14, 12],
+          'text-anchor': 'top',
+          'text-offset': [0, 0.85],
+          'text-max-width': 11,
+        },
+        paint: {
+          'text-color': '#991b1b',
+          'text-halo-color': 'rgba(255, 255, 255, 0.95)',
+          'text-halo-width': 2.2,
+        },
+      });
+    }
+  }, []);
+
   const applyOverlays = useCallback(
     (map: maplibregl.Map) => {
       const currentLayers = layersRef.current;
       const currentDetailMode = detailModeRef.current;
       const status = serverStatusRef.current;
       const baseUrl = getServerBaseUrl();
+      const demConfig = getActiveDemConfig(status);
 
       const styleLayers = map.getStyle()?.layers ?? [];
       const firstSymbolLayerId = styleLayers.find((layer) => layer.type === 'symbol')?.id;
 
-      // 1. Cieniowanie terenu (Hillshade) – dokładnie jak w bazowym wektorze
+      // 1. Cieniowanie terenu (Hillshade)
       if (!map.getSource(OVERLAY_IDS.demSource)) {
-        const localDemFile = status?.detected.dem;
-        const demSourceConfig: maplibregl.RasterDEMSourceSpecification = localDemFile
-          ? {
-              type: 'raster-dem',
-              url: `pmtiles://${baseUrl}/maps/${encodeURIComponent(localDemFile)}`,
-              encoding: 'terrarium',
-              tileSize: 256,
-              maxzoom: 12,
-            }
-          : {
-              type: 'raster-dem',
-              tiles: [ONLINE_DEM_TILE_URL],
-              encoding: 'terrarium',
-              tileSize: 256,
-              maxzoom: 12,
-            };
-
-        map.addSource(OVERLAY_IDS.demSource, demSourceConfig);
+        map.addSource(OVERLAY_IDS.demSource, {
+          type: 'raster-dem',
+          tiles: [demConfig.tileUrl],
+          encoding: 'terrarium',
+          tileSize: 256,
+          maxzoom: demConfig.maxzoom,
+        });
       }
 
       if (!map.getLayer(OVERLAY_IDS.hillshadeLayer)) {
@@ -219,7 +366,7 @@ export function MapView({
               visibility: currentLayers.hillshade ? 'visible' : 'none',
             },
             paint: {
-              'hillshade-exaggeration': 0.7,
+              'hillshade-exaggeration': status?.hasLocalDem ? 0.5 : 0.7,
               'hillshade-shadow-color': '#1e293b',
               'hillshade-highlight-color': '#ffffff',
               'hillshade-accent-color': '#334155',
@@ -229,7 +376,65 @@ export function MapView({
         );
       }
 
-      // 2. Warstwa szlaków turystycznych Europy (Waymarked Trails)
+      // 2. Ostre wektorowe warstwice w locie (maplibre-contour)
+      if (!map.getSource(OVERLAY_IDS.contourSource)) {
+        const contourUrl = getContourProtocolUrl(demConfig.tileUrl, demConfig.maxzoom);
+        map.addSource(OVERLAY_IDS.contourSource, {
+          type: 'vector',
+          tiles: [contourUrl],
+          maxzoom: 16,
+        });
+      }
+
+      if (!map.getLayer(OVERLAY_IDS.contourLineLayer)) {
+        map.addLayer(
+          {
+            id: OVERLAY_IDS.contourLineLayer,
+            type: 'line',
+            source: OVERLAY_IDS.contourSource,
+            'source-layer': 'contours',
+            minzoom: 11,
+            layout: {
+              visibility: currentLayers.contours ? 'visible' : 'none',
+              'line-join': 'round',
+            },
+            paint: {
+              'line-color': 'rgba(110, 74, 42, 0.52)',
+              'line-width': ['match', ['get', 'level'], 1, 1.25, 0.55],
+            },
+          },
+          firstSymbolLayerId
+        );
+      }
+
+      if (!map.getLayer(OVERLAY_IDS.contourLabelLayer)) {
+        map.addLayer(
+          {
+            id: OVERLAY_IDS.contourLabelLayer,
+            type: 'symbol',
+            source: OVERLAY_IDS.contourSource,
+            'source-layer': 'contours',
+            minzoom: 12,
+            filter: ['>', ['get', 'level'], 0],
+            layout: {
+              visibility: currentLayers.contours ? 'visible' : 'none',
+              'symbol-placement': 'line',
+              'text-size': 10,
+              'text-field': ['concat', ['number-format', ['get', 'ele'], {}], ' m'],
+              'text-font': ['Noto Sans Regular'],
+              'text-padding': 6,
+            },
+            paint: {
+              'text-color': '#6b4226',
+              'text-halo-color': 'rgba(255, 255, 255, 0.85)',
+              'text-halo-width': 1.4,
+            },
+          },
+          firstSymbolLayerId
+        );
+      }
+
+      // 3. Warstwa szlaków turystycznych Europy
       if (!map.getSource(OVERLAY_IDS.trailsSource)) {
         const localTrailsFile = status?.detected.trails;
         const trailsSourceConfig: maplibregl.RasterSourceSpecification = localTrailsFile
@@ -266,7 +471,10 @@ export function MapView({
         );
       }
 
-      // 3. Opcjonalna warstwa Góry HD (aktywna wyłącznie przy zbliżeniu >= z11 i gdy użytkownik ją wybierze)
+      // 4. Szczyty, przełęcze, schroniska i stawy (ostre ikony HiDPI jak Mapy.com)
+      ensureTopoPoiLayers(map);
+
+      // 5. Opcjonalna warstwa Góry HD (przykrywa wektor i ikony, pod trasą)
       if (!map.getSource(OVERLAY_IDS.outdoorHdSource)) {
         map.addSource(OVERLAY_IDS.outdoorHdSource, {
           type: 'raster',
@@ -292,13 +500,13 @@ export function MapView({
         });
       }
 
-      // 4. Warstwa wyznaczonej trasy ZAWSZE na samym wierzchu (nad Wektorem i nad Górami HD)
+      // 6. Warstwa wyznaczonej trasy ZAWSZE na samym wierzchu
       ensureRouteLayers(map);
     },
-    [ensureRouteLayers]
+    [ensureRouteLayers, ensureTopoPoiLayers]
   );
 
-  // Inicjalizacja instancji MapLibre (zawsze na bazowym wektorze)
+  // Inicjalizacja instancji MapLibre
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
@@ -367,7 +575,7 @@ export function MapView({
     map.getCanvas().style.cursor = isPlanningMode ? 'crosshair' : '';
   }, [isPlanningMode]);
 
-  // Zmiana źródła podkładu Online <-> Lokalny PC (z { diff: false }, żeby zawsze odpalić style.load)
+  // Zmiana źródła podkładu Online <-> Lokalny PC (z isFirstStyleRun oraz { diff: false })
   useEffect(() => {
     if (isFirstStyleRun.current) {
       isFirstStyleRun.current = false;
@@ -384,7 +592,7 @@ export function MapView({
     }
   }, [sourceMode, serverStatus?.detected.basemap]);
 
-  // Przełączanie widoczności szlaków i cieniowania terenu
+  // Przełączanie widoczności szlaków, cieniowania i warstwic wektorowych
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !map.isStyleLoaded()) return;
@@ -404,9 +612,17 @@ export function MapView({
         layers.hillshade ? 'visible' : 'none'
       );
     }
+
+    const contourVis = layers.contours ? 'visible' : 'none';
+    if (map.getLayer(OVERLAY_IDS.contourLineLayer)) {
+      map.setLayoutProperty(OVERLAY_IDS.contourLineLayer, 'visibility', contourVis);
+    }
+    if (map.getLayer(OVERLAY_IDS.contourLabelLayer)) {
+      map.setLayoutProperty(OVERLAY_IDS.contourLabelLayer, 'visibility', contourVis);
+    }
   }, [layers]);
 
-  // Błyskawiczne przełączanie Wektor <-> Góry HD (bez przeładowywania stylu!)
+  // Błyskawiczne przełączanie Wektor <-> Góry HD (bez przeładowywania stylu)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !map.isStyleLoaded()) return;

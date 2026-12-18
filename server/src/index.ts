@@ -2,7 +2,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
+import { LocalDemService } from './services/demService.js';
 import { registerMapRoutes } from './routes/maps.js';
+import { registerElevationRoutes } from './routes/elevation.js';
 import { registerRoutingRoutes } from './routes/routing.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -21,18 +23,29 @@ async function start() {
 
   await app.register(cors, {
     origin: true,
-    methods: ['GET', 'HEAD', 'OPTIONS'],
+    methods: ['GET', 'POST', 'HEAD', 'OPTIONS'],
     allowedHeaders: ['Range', 'If-None-Match', 'Content-Type'],
     exposedHeaders: ['Content-Range', 'Content-Length', 'Accept-Ranges', 'ETag'],
   });
 
-  await registerMapRoutes(app, DATA_DIR);
-  await registerRoutingRoutes(app);
+  const demService = new LocalDemService(DATA_DIR);
+  await demService.reload();
+
+  await registerMapRoutes(app, DATA_DIR, demService);
+  await registerElevationRoutes(app, demService);
+  await registerRoutingRoutes(app, demService);
+
+  app.addHook('onClose', async () => {
+    await demService.close();
+  });
 
   try {
     await app.listen({ port: PORT, host: HOST });
     app.log.info(`PC Hub Map Server działa na http://${HOST}:${PORT}`);
     app.log.info(`Katalog map PMTiles: ${DATA_DIR}`);
+    if (demService.hasDem()) {
+      app.log.info(`Aktywny lokalny DEM: ${demService.getInfo().filename}`);
+    }
   } catch (err) {
     app.log.error(err);
     process.exit(1);

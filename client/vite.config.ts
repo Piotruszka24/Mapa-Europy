@@ -26,7 +26,6 @@ export default defineConfig({
         ],
       },
       workbox: {
-        // Cache całego interfejsu aplikacji do natychmiastowego startu w trybie samolotowym
         globPatterns: ['**/*.{js,css,html,svg,woff2}'],
         navigateFallback: 'index.html',
       },
@@ -44,6 +43,10 @@ export default defineConfig({
         changeOrigin: true,
       },
       '/maps': {
+        target: 'http://localhost:3001',
+        changeOrigin: true,
+      },
+      '/tiles': {
         target: 'http://localhost:3001',
         changeOrigin: true,
       },

@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { LocalDemService } from '../services/demService.js';
+import { checkValhallaStatus } from './routing.js';
 
 export interface MapFileInfo {
   name: string;
@@ -22,17 +24,29 @@ function detectRole(filename: string): MapFileInfo['role'] {
   if (lower.includes('trail') || lower.includes('szlak') || lower.includes('hiking')) {
     return 'trails';
   }
-  if (lower.includes('europe') || lower.includes('base') || lower.includes('map') || lower.includes('poland')) {
+  if (
+    lower.includes('europe') ||
+    lower.includes('base') ||
+    lower.includes('map') ||
+    lower.includes('poland') ||
+    lower.includes('tatry')
+  ) {
     return 'basemap';
   }
   return 'other';
 }
 
-export async function registerMapRoutes(app: FastifyInstance, dataDir: string) {
+export async function registerMapRoutes(
+  app: FastifyInstance,
+  dataDir: string,
+  demService: LocalDemService
+) {
   await fsp.mkdir(dataDir, { recursive: true });
 
-  // 1. Status serwera i lista dostępnych plików PMTiles w folderze server/data/
+  // 1. Status serwera, lista plików PMTiles, stan DEM i lokalnej Valhalli
   app.get('/api/status', async () => {
+    await demService.reload();
+
     const entries = await fsp.readdir(dataDir, { withFileTypes: true });
     const files: MapFileInfo[] = [];
 
@@ -51,16 +65,20 @@ export async function registerMapRoutes(app: FastifyInstance, dataDir: string) {
       });
     }
 
-    const basemap = files.find((f) => f.role === 'basemap') ?? files.find((f) => f.role === 'other') ?? null;
+    const basemap =
+      files.find((f) => f.role === 'basemap') ?? files.find((f) => f.role === 'other') ?? null;
     const trails = files.find((f) => f.role === 'trails') ?? null;
     const dem = files.find((f) => f.role === 'dem') ?? null;
+    const valhalla = await checkValhallaStatus();
 
     return {
       status: 'ok',
       dataDir,
       hasLocalBasemap: Boolean(basemap),
       hasLocalTrails: Boolean(trails),
-      hasLocalDem: Boolean(dem),
+      hasLocalDem: demService.hasDem(),
+      demInfo: demService.getInfo(),
+      valhalla,
       detected: {
         basemap: basemap?.name ?? null,
         trails: trails?.name ?? null,
@@ -70,7 +88,25 @@ export async function registerMapRoutes(app: FastifyInstance, dataDir: string) {
     };
   });
 
-  // 2. Obsługa HEAD /maps/:filename (wymagane przez niektóre klienty PMTiles do odczytu rozmiaru)
+  // 2. Lokalne obiekty górskie (szczyty, przełęcze, schroniska, stawy)
+  app.get('/api/pois', async (_req, reply: FastifyReply) => {
+    const poisPath = path.join(dataDir, 'topo-pois.geojson');
+    try {
+      const content = await fsp.readFile(poisPath, 'utf-8');
+      return reply
+        .code(200)
+        .header('Content-Type', 'application/geo+json; charset=utf-8')
+        .header('Cache-Control', 'public, max-age=3600')
+        .send(content);
+    } catch {
+      return reply
+        .code(200)
+        .header('Content-Type', 'application/geo+json; charset=utf-8')
+        .send({ type: 'FeatureCollection', features: [] });
+    }
+  });
+
+  // 3. Obsługa HEAD /maps/:filename
   app.head(
     '/maps/:filename',
     async (req: FastifyRequest<{ Params: { filename: string } }>, reply: FastifyReply) => {
@@ -98,7 +134,7 @@ export async function registerMapRoutes(app: FastifyInstance, dataDir: string) {
     }
   );
 
-  // 3. Obsługa GET /maps/:filename z pełnym wsparciem HTTP Range (206 Partial Content)
+  // 4. Obsługa GET /maps/:filename z pełnym wsparciem HTTP Range (206 Partial Content)
   app.get(
     '/maps/:filename',
     async (req: FastifyRequest<{ Params: { filename: string } }>, reply: FastifyReply) => {

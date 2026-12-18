@@ -9,6 +9,7 @@ import {
   ChevronUp,
   ChevronDown,
   HardDrive,
+  Waves,
 } from 'lucide-react';
 import type { LayerVisibility, MapSourceMode, ServerStatus } from '../types/map';
 
@@ -38,6 +39,7 @@ export function ControlPanel({
   const [expanded, setExpanded] = useState(true);
 
   const canUseLocalPc = Boolean(serverStatus?.hasLocalBasemap);
+  const valhallaLocal = serverStatus?.valhalla?.mode === 'local';
 
   return (
     <div className="absolute top-3 left-3 z-10 w-80 max-w-[calc(100vw-1.5rem)] rounded-2xl bg-slate-900/90 backdrop-blur-md border border-slate-700/80 shadow-2xl text-slate-100">
@@ -63,8 +65,8 @@ export function ControlPanel({
 
       {expanded && (
         <div className="p-4 space-y-4">
-          {/* Status serwera PC */}
-          <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3 space-y-2">
+          {/* Status serwera PC i lokalnych danych */}
+          <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3 space-y-2.5">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-xs font-medium">
                 <span
@@ -92,17 +94,49 @@ export function ControlPanel({
             )}
 
             {serverStatus && (
-              <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
-                <HardDrive className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                {serverStatus.files.length > 0 ? (
-                  <span>
-                    Wykryto pliki PMTiles:{' '}
-                    <strong className="text-slate-200">{serverStatus.files.length}</strong>
+              <>
+                <div className="flex flex-wrap gap-1.5 text-[10px] font-medium">
+                  <span
+                    className={`px-2 py-0.5 rounded-full border ${
+                      serverStatus.hasLocalBasemap
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                        : 'bg-slate-900 border-slate-800 text-slate-500'
+                    }`}
+                  >
+                    Mapa PC: {serverStatus.hasLocalBasemap ? 'OK' : 'Brak'}
                   </span>
-                ) : (
-                  <span>Brak plików .pmtiles w server/data/ (dodamy w kolejnym etapie)</span>
-                )}
-              </div>
+                  <span
+                    className={`px-2 py-0.5 rounded-full border ${
+                      serverStatus.hasLocalDem
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                        : 'bg-slate-900 border-slate-800 text-slate-500'
+                    }`}
+                  >
+                    DEM LiDAR: {serverStatus.hasLocalDem ? 'OK' : 'SRTM'}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full border ${
+                      valhallaLocal
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                        : 'bg-sky-500/10 border-sky-500/30 text-sky-300'
+                    }`}
+                  >
+                    Routing: {valhallaLocal ? 'Lokalny PC' : 'Online'}
+                  </span>
+                </div>
+
+                <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
+                  <HardDrive className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  {serverStatus.files.length > 0 ? (
+                    <span className="truncate">
+                      Pliki PMTiles:{' '}
+                      <strong className="text-slate-200">{serverStatus.files.length}</strong>
+                    </span>
+                  ) : (
+                    <span>Wrzuć .pmtiles do server/data/ (npm run data:tatry)</span>
+                  )}
+                </div>
+              </>
             )}
           </div>
 
@@ -123,7 +157,7 @@ export function ControlPanel({
                 }`}
               >
                 <Globe className="w-3.5 h-3.5" />
-                Online (Test)
+                Online
               </button>
               <button
                 type="button"
@@ -131,8 +165,8 @@ export function ControlPanel({
                 disabled={!canUseLocalPc}
                 title={
                   canUseLocalPc
-                    ? 'Użyj lokalnego pliku PMTiles z dysku PC'
-                    : 'Wrzuć plik .pmtiles do folderu server/data/'
+                    ? 'Użyj lokalnego pliku PMTiles z dysku PC (styl górski)'
+                    : 'Pobierz mapę komendą: npm run data:tatry -w server'
                 }
                 className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-medium transition ${
                   sourceMode === 'pc-local'
@@ -157,7 +191,7 @@ export function ControlPanel({
             <button
               type="button"
               onClick={() => onToggleLayer('trails')}
-              className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl border text-xs font-medium transition ${
+              className={`w-full flex items-center justify-between px-3 py-2 rounded-xl border text-xs font-medium transition ${
                 layers.trails
                   ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-200'
                   : 'bg-slate-950/50 border-slate-800 text-slate-400 hover:text-slate-200'
@@ -172,8 +206,24 @@ export function ControlPanel({
 
             <button
               type="button"
+              onClick={() => onToggleLayer('contours')}
+              className={`w-full flex items-center justify-between px-3 py-2 rounded-xl border text-xs font-medium transition ${
+                layers.contours
+                  ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-200'
+                  : 'bg-slate-950/50 border-slate-800 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <span className="flex items-center gap-2">
+                <Waves className="w-4 h-4 text-orange-300" />
+                Warstwice wektorowe (HD)
+              </span>
+              <span className="text-[10px] uppercase">{layers.contours ? 'WŁ' : 'WYŁ'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => onToggleLayer('hillshade')}
-              className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl border text-xs font-medium transition ${
+              className={`w-full flex items-center justify-between px-3 py-2 rounded-xl border text-xs font-medium transition ${
                 layers.hillshade
                   ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-200'
                   : 'bg-slate-950/50 border-slate-800 text-slate-400 hover:text-slate-200'

@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Mountain, Map as MapIcon } from 'lucide-react';
 import { MapView } from './components/MapView';
 import { ControlPanel } from './components/ControlPanel';
 import { RoutePanel } from './components/RoutePanel';
+import { SlopeLegend } from './components/SlopeLegend';
 import { fetchServerStatus } from './services/serverApi';
 import { calculateRoute } from './services/brouterApi';
 import { reverseGeocode } from './services/geocodeApi';
+import { analyzeRoute } from './services/routeAnalysis';
 import type {
   LayerVisibility,
   MapSourceMode,
@@ -13,6 +15,7 @@ import type {
   ZoomDetailMode,
 } from './types/map';
 import type { RouteData, RoutingProfile, Waypoint } from './types/route';
+import type { RouteColorMode } from './types/analysis';
 
 function createWaypointId(): string {
   return `wp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -36,9 +39,13 @@ export default function App() {
   const [profile, setProfile] = useState<RoutingProfile>('hiking');
   const [waypoints, setWaypoints] = useState<Waypoint[]>([]);
   const [route, setRoute] = useState<RouteData | null>(null);
+  const [routeColorMode, setRouteColorMode] = useState<RouteColorMode>('slope');
   const [isRouting, setIsRouting] = useState(false);
   const [routingError, setRoutingError] = useState<string | null>(null);
   const [fitBoundsTrigger, setFitBoundsTrigger] = useState(0);
+
+  // Lokalna analiza nachylenia (%) i czasu Toblera – przelicza się natychmiast w przeglądarce
+  const analysis = useMemo(() => (route ? analyzeRoute(route) : null), [route]);
 
   const checkServer = useCallback(async () => {
     setIsCheckingServer(true);
@@ -152,6 +159,8 @@ export default function App() {
         isPlanningMode={isPlanningMode}
         waypoints={waypoints}
         route={route}
+        analysis={analysis}
+        routeColorMode={routeColorMode}
         fitBoundsTrigger={fitBoundsTrigger}
         onAddWaypoint={handleAddWaypoint}
         onMoveWaypoint={handleMoveWaypoint}
@@ -190,6 +199,11 @@ export default function App() {
         </div>
       )}
 
+      {/* Legenda nachylenia % i szybki przełącznik koloru trasy */}
+      {analysis && analysis.totalDistanceM > 0 && (
+        <SlopeLegend colorMode={routeColorMode} onColorModeChange={setRouteColorMode} />
+      )}
+
       <ControlPanel
         sourceMode={sourceMode}
         onSourceModeChange={setSourceMode}
@@ -209,6 +223,9 @@ export default function App() {
         onProfileChange={setProfile}
         waypoints={waypoints}
         route={route}
+        analysis={analysis}
+        routeColorMode={routeColorMode}
+        onRouteColorModeChange={setRouteColorMode}
         isRouting={isRouting}
         routingError={routingError}
         onRemoveWaypoint={handleRemoveWaypoint}

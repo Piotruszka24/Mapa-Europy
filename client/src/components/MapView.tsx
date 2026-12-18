@@ -7,6 +7,7 @@ import type {
   ZoomDetailMode,
 } from '../types/map';
 import type { RouteData, Waypoint } from '../types/route';
+import type { RouteAnalysis, RouteColorMode } from '../types/analysis';
 import {
   buildLocalPcStyle,
   DETAIL_ZOOM_THRESHOLD,
@@ -28,6 +29,8 @@ interface MapViewProps {
   isPlanningMode: boolean;
   waypoints: Waypoint[];
   route: RouteData | null;
+  analysis: RouteAnalysis | null;
+  routeColorMode: RouteColorMode;
   fitBoundsTrigger: number;
   onAddWaypoint: (coords: { lng: number; lat: number }) => void;
   onMoveWaypoint: (id: string, coords: { lng: number; lat: number }) => void;
@@ -86,6 +89,8 @@ export function MapView({
   isPlanningMode,
   waypoints,
   route,
+  analysis,
+  routeColorMode,
   fitBoundsTrigger,
   onAddWaypoint,
   onMoveWaypoint,
@@ -104,6 +109,8 @@ export function MapView({
   const serverStatusRef = useRef<ServerStatus | null>(serverStatus);
   const isPlanningModeRef = useRef(isPlanningMode);
   const routeRef = useRef<RouteData | null>(route);
+  const analysisRef = useRef<RouteAnalysis | null>(analysis);
+  const routeColorModeRef = useRef<RouteColorMode>(routeColorMode);
   const onAddWaypointRef = useRef(onAddWaypoint);
   const onMoveWaypointRef = useRef(onMoveWaypoint);
   const onRemoveWaypointRef = useRef(onRemoveWaypoint);
@@ -115,6 +122,8 @@ export function MapView({
   serverStatusRef.current = serverStatus;
   isPlanningModeRef.current = isPlanningMode;
   routeRef.current = route;
+  analysisRef.current = analysis;
+  routeColorModeRef.current = routeColorMode;
   onAddWaypointRef.current = onAddWaypoint;
   onMoveWaypointRef.current = onMoveWaypoint;
   onRemoveWaypointRef.current = onRemoveWaypoint;
@@ -123,16 +132,33 @@ export function MapView({
 
   const ensureRouteLayers = useCallback((map: maplibregl.Map) => {
     const currentRoute = routeRef.current;
-    const lineColor = currentRoute?.profile === 'car' ? '#2563eb' : '#9333ea';
+    const currentAnalysis = analysisRef.current;
+    const currentColorMode = routeColorModeRef.current;
+
+    const solidColor = currentRoute?.profile === 'car' ? '#2563eb' : '#9333ea';
+    const hasColoredSegments = Boolean(
+      currentAnalysis && currentAnalysis.coloredGeojson.features.length > 0
+    );
+
+    const routeData: GeoJSON.FeatureCollection = hasColoredSegments
+      ? currentAnalysis!.coloredGeojson
+      : currentRoute
+        ? currentRoute.geojson
+        : EMPTY_FEATURE_COLLECTION;
+
+    const lineColorPaint: maplibregl.DataDrivenPropertyValueSpecification<string> =
+      currentColorMode === 'slope' && hasColoredSegments
+        ? ['coalesce', ['get', 'color'], solidColor]
+        : solidColor;
 
     if (!map.getSource(ROUTE_IDS.source)) {
       map.addSource(ROUTE_IDS.source, {
         type: 'geojson',
-        data: currentRoute ? currentRoute.geojson : EMPTY_FEATURE_COLLECTION,
+        data: routeData,
       });
     } else {
       const src = map.getSource(ROUTE_IDS.source) as maplibregl.GeoJSONSource;
-      src.setData(currentRoute ? currentRoute.geojson : EMPTY_FEATURE_COLLECTION);
+      src.setData(routeData);
     }
 
     if (!map.getLayer(ROUTE_IDS.shadowLayer)) {
@@ -170,12 +196,12 @@ export function MapView({
         source: ROUTE_IDS.source,
         layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: {
-          'line-color': lineColor,
+          'line-color': lineColorPaint,
           'line-width': ['interpolate', ['linear'], ['zoom'], 6, 4.5, 14, 7],
         },
       });
     } else {
-      map.setPaintProperty(ROUTE_IDS.lineLayer, 'line-color', lineColor);
+      map.setPaintProperty(ROUTE_IDS.lineLayer, 'line-color', lineColorPaint);
     }
   }, []);
 
@@ -273,7 +299,7 @@ export function MapView({
       });
     }
 
-    // 4. Szczyty (ikona trójkąta HiDPI + nazwa + dokładna wysokość z OSM)
+    // 4. Szczyty (ikona trójkąta HiDPI + nazwa + dokładna wysokość)
     if (!map.getLayer(OVERLAY_IDS.topoPeakLayer)) {
       map.addLayer({
         id: OVERLAY_IDS.topoPeakLayer,
@@ -471,7 +497,7 @@ export function MapView({
         );
       }
 
-      // 4. Szczyty, przełęcze, schroniska i stawy (ostre ikony HiDPI jak Mapy.com)
+      // 4. Szczyty, przełęcze, schroniska i stawy (ostre ikony HiDPI)
       ensureTopoPoiLayers(map);
 
       // 5. Opcjonalna warstwa Góry HD (przykrywa wektor i ikony, pod trasą)
@@ -636,7 +662,7 @@ export function MapView({
     }
   }, [detailMode]);
 
-  // Aktualizacja trasy na mapie
+  // Aktualizacja trasy i trybu kolorowania (Nachylenie % <-> Jednolity)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -646,7 +672,7 @@ export function MapView({
     } else {
       map.once('load', () => ensureRouteLayers(map));
     }
-  }, [route, ensureRouteLayers]);
+  }, [route, analysis, routeColorMode, ensureRouteLayers]);
 
   // Markery 1, 2, 3...
   useEffect(() => {

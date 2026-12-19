@@ -73,7 +73,6 @@ function roundedRectPath(
   ctx.closePath();
 }
 
-/** Deterministyczny generator losowy, żeby faktury były zawsze identyczne i bezszwowe */
 function createSeededRandom(seed: number): () => number {
   let state = seed >>> 0;
   return () => {
@@ -82,7 +81,6 @@ function createSeededRandom(seed: number): () => number {
   };
 }
 
-/** Rysuje element z zawijaniem wyłącznie przy krawędziach kafelka */
 function drawWrapped(
   size: number,
   x: number,
@@ -99,16 +97,11 @@ function drawWrapped(
   }
 }
 
-/**
- * Rejestruje ostre ikony górskie HiDPI (@2x), plakietki via ferrat, ikonę „drabinki”
- * oraz duże bezszwowe faktury terenu (256×256 @2x).
- */
 export function registerTopoIcons(map: maplibregl.Map): void {
   // 1. Szczyt: czysty, ostry ciemny trójkąt z białą obwódką
   if (!map.hasImage(TOPO_ICON_IDS.peak)) {
     const img = renderCanvasIcon(32, (ctx, s) => {
       const cx = s / 2;
-
       ctx.beginPath();
       ctx.moveTo(cx, 6.5);
       ctx.lineTo(cx + 8.5, 22.5);
@@ -131,7 +124,6 @@ export function registerTopoIcons(map: maplibregl.Map): void {
     const img = renderCanvasIcon(32, (ctx, s) => {
       const cx = s / 2;
       const cy = s / 2;
-
       ctx.lineCap = 'round';
       ctx.lineWidth = 4.8;
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
@@ -159,7 +151,6 @@ export function registerTopoIcons(map: maplibregl.Map): void {
     const img = renderCanvasIcon(36, (ctx, s) => {
       const cx = s / 2;
       const cy = s / 2;
-
       ctx.beginPath();
       ctx.arc(cx, cy, 14, 0, Math.PI * 2);
       ctx.fillStyle = '#ffffff';
@@ -191,7 +182,6 @@ export function registerTopoIcons(map: maplibregl.Map): void {
     const img = renderCanvasIcon(32, (ctx, s) => {
       const cx = s / 2;
       const cy = s / 2;
-
       ctx.beginPath();
       ctx.arc(cx, cy, 11, 0, Math.PI * 2);
       ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
@@ -234,7 +224,7 @@ export function registerTopoIcons(map: maplibregl.Map): void {
     map.addImage(TOPO_ICON_IDS.cliffTick, img, { pixelRatio: 2 });
   }
 
-  // 6. „Drabinka” — ułatwienia na szlaku (łańcuchy, drabinki, klamry – jak w Mapy.com)
+  // 6. „Drabinka” — ułatwienia na szlaku
   if (!map.hasImage(TOPO_ICON_IDS.ladder)) {
     const img = renderCanvasIcon(30, (ctx) => {
       roundedRectPath(ctx, 2.5, 2.5, 25, 25, 4.5);
@@ -247,7 +237,6 @@ export function registerTopoIcons(map: maplibregl.Map): void {
       ctx.strokeStyle = '#ffffff';
       ctx.lineCap = 'round';
       ctx.lineWidth = 2.2;
-      // Dwie szyny boczne (lekko pochylone dla czytelności)
       ctx.beginPath();
       ctx.moveTo(11, 7.5);
       ctx.lineTo(11, 22.5);
@@ -255,7 +244,6 @@ export function registerTopoIcons(map: maplibregl.Map): void {
       ctx.lineTo(19, 22.5);
       ctx.stroke();
 
-      // 4 szczeble
       ctx.lineWidth = 1.75;
       for (const y of [10, 13.5, 17, 20.5]) {
         ctx.beginPath();
@@ -267,7 +255,7 @@ export function registerTopoIcons(map: maplibregl.Map): void {
     map.addImage(TOPO_ICON_IDS.ladder, img, { pixelRatio: 2 });
   }
 
-  // 7. Plakietki trudności via ferrat (A–F+ oraz VF dla nieocenionych w OSM)
+  // 7. Plakietki trudności via ferrat (A–F+ oraz VF)
   for (const badge of VF_GRADE_BADGES) {
     if (map.hasImage(badge.id)) continue;
     const width = badge.label.length === 1 ? 46 : badge.label.length === 2 ? 56 : 64;
@@ -282,7 +270,6 @@ export function registerTopoIcons(map: maplibregl.Map): void {
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.96)';
       ctx.stroke();
 
-      // Mini-drabinka po lewej stronie
       ctx.strokeStyle = '#ffffff';
       ctx.lineCap = 'round';
       ctx.lineWidth = 1.8;
@@ -301,7 +288,6 @@ export function registerTopoIcons(map: maplibregl.Map): void {
         ctx.stroke();
       }
 
-      // Litera / zakres trudności po prawej
       ctx.fillStyle = '#ffffff';
       ctx.font = `800 ${badge.label.length >= 3 ? 14 : 16}px system-ui, -apple-system, sans-serif`;
       ctx.textAlign = 'center';
@@ -311,209 +297,154 @@ export function registerTopoIcons(map: maplibregl.Map): void {
     map.addImage(badge.id, img, { pixelRatio: 2 });
   }
 
-  // --- DUŻE BEZSZWOWE FAKTURY ALPEJSKIE HiDPI (256×256 @2x -> 128×128 CSS px) ---
+  // --- ZBALANSOWANE FAKTURY ALPEJSKIE HiDPI (256×256 @2x -> 128×128 CSS px) ---
 
-  // 8. Piargi / usypiska kamienne
+  // 8. Piargi / usypiska: jasne tło kamienne + wyraźne, ale lekkie kamyczki i odłamki (bez bąbelków)
   if (!map.hasImage(TOPO_PATTERN_IDS.scree)) {
     const img = renderCanvasIcon(256, (ctx, s) => {
-      ctx.fillStyle = 'rgba(232, 229, 221, 0.88)';
+      ctx.fillStyle = 'rgba(237, 234, 227, 0.9)';
       ctx.fillRect(0, 0, s, s);
 
       const rand = createSeededRandom(104729);
+      const chipColors = [
+        'rgba(82, 77, 71, 0.68)',
+        'rgba(104, 98, 90, 0.62)',
+        'rgba(124, 118, 110, 0.56)',
+        'rgba(66, 62, 57, 0.64)',
+      ];
 
-      for (let i = 0; i < 28; i++) {
-        const x = rand() * s;
-        const y = rand() * s;
-        const r = 10 + rand() * 22;
-        const shade = rand() > 0.5 ? 'rgba(250, 248, 242, 0.42)' : 'rgba(190, 185, 175, 0.24)';
-        drawWrapped(s, x, y, r + 2, (px, py) => {
-          ctx.fillStyle = shade;
-          ctx.beginPath();
-          ctx.arc(px, py, r, 0, Math.PI * 2);
-          ctx.fill();
+      const drawPebble = (x: number, y: number, r: number, color: string, isChip: boolean) => {
+        drawWrapped(s, x, y, 5, (px, py) => {
+          ctx.fillStyle = color;
+          if (isChip) {
+            ctx.beginPath();
+            ctx.moveTo(px - r * 0.15, py - r);
+            ctx.lineTo(px + r * 1.15, py + r * 0.7);
+            ctx.lineTo(px - r * 0.95, py + r * 0.8);
+            ctx.closePath();
+            ctx.fill();
+          } else {
+            ctx.beginPath();
+            ctx.arc(px, py, r * 0.82, 0, Math.PI * 2);
+            ctx.fill();
+          }
         });
-      }
+      };
 
-      const stoneColors = ['#4f4b46', '#6b6660', '#847e76', '#9c968d', '#3f3b37'];
-
-      for (let c = 0; c < 36; c++) {
+      // Drobne, luźne grupki po 3–5 kamyków (naturalny układ piargu, bez dużych plam)
+      for (let c = 0; c < 26; c++) {
         const cx = rand() * s;
         const cy = rand() * s;
-        const count = 4 + Math.floor(rand() * 8);
+        const count = 3 + Math.floor(rand() * 3);
         for (let k = 0; k < count; k++) {
           const angle = rand() * Math.PI * 2;
-          const dist = Math.sqrt(rand()) * 16;
+          const dist = Math.sqrt(rand()) * 14;
           const x = (cx + Math.cos(angle) * dist + s) % s;
           const y = (cy + Math.sin(angle) * dist + s) % s;
-          const r = 0.85 + rand() * 1.9;
-          const color = stoneColors[Math.floor(rand() * stoneColors.length)];
-          const isChip = rand() > 0.42;
-
-          drawWrapped(s, x, y, 6, (px, py) => {
-            ctx.fillStyle = color;
-            if (isChip) {
-              ctx.beginPath();
-              ctx.moveTo(px - r * 0.2, py - r);
-              ctx.lineTo(px + r * 1.2, py + r * 0.7);
-              ctx.lineTo(px - r * 1.0, py + r * 0.85);
-              ctx.closePath();
-              ctx.fill();
-            } else {
-              ctx.beginPath();
-              ctx.arc(px, py, r * 0.85, 0, Math.PI * 2);
-              ctx.fill();
-            }
-          });
+          const r = 1.15 + rand() * 1.15;
+          const color = chipColors[Math.floor(rand() * chipColors.length)];
+          drawPebble(x, y, r, color, rand() > 0.35);
         }
       }
 
-      for (let i = 0; i < 240; i++) {
+      // Równomiernie rozsiany drobny żwir i średnie odłamki
+      for (let i = 0; i < 310; i++) {
         const x = rand() * s;
         const y = rand() * s;
-        const r = 0.65 + rand() * 1.1;
-        const color = stoneColors[Math.floor(rand() * stoneColors.length)];
-        drawWrapped(s, x, y, 4, (px, py) => {
-          ctx.fillStyle = color;
-          ctx.beginPath();
-          ctx.arc(px, py, r, 0, Math.PI * 2);
-          ctx.fill();
-        });
+        const r = 0.85 + rand() * 0.9;
+        const color = chipColors[Math.floor(rand() * chipColors.length)];
+        drawPebble(x, y, r, color, rand() > 0.55);
       }
     });
     map.addImage(TOPO_PATTERN_IDS.scree, img, { pixelRatio: 2 });
   }
 
-  // 9. Gołe skały / ściany granitowe
+  // 9. Gołe skały: średnio-jasny granit + rozproszone spękania i drobne ziarno (bez elips i kępek tapety)
   if (!map.hasImage(TOPO_PATTERN_IDS.rock)) {
     const img = renderCanvasIcon(256, (ctx, s) => {
-      ctx.fillStyle = 'rgba(176, 174, 169, 0.9)';
+      ctx.fillStyle = 'rgba(204, 201, 194, 0.86)';
       ctx.fillRect(0, 0, s, s);
 
       const rand = createSeededRandom(20831);
 
-      for (let i = 0; i < 42; i++) {
-        const x = rand() * s;
-        const y = rand() * s;
-        const rx = 8 + rand() * 20;
-        const ry = 5 + rand() * 14;
-        const rot = -0.65 + (rand() - 0.5) * 0.9;
-        const shade =
-          rand() > 0.48 ? 'rgba(222, 220, 214, 0.42)' : 'rgba(118, 115, 110, 0.28)';
-
-        drawWrapped(s, x, y, 30, (px, py) => {
-          ctx.save();
-          ctx.translate(px, py);
-          ctx.rotate(rot);
-          ctx.fillStyle = shade;
-          ctx.beginPath();
-          ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.restore();
-        });
+      // Subtelne ziarno mineralne (1–2 px)
+      for (let i = 0; i < 1200; i++) {
+        const x = Math.floor(rand() * s);
+        const y = Math.floor(rand() * s);
+        const w = rand() > 0.68 ? 2 : 1;
+        const h = rand() > 0.68 ? 2 : 1;
+        ctx.fillStyle =
+          rand() > 0.5 ? 'rgba(255, 254, 250, 0.24)' : 'rgba(98, 94, 88, 0.22)';
+        ctx.fillRect(x, y, w, h);
       }
 
-      for (let g = 0; g < 34; g++) {
-        const gx = rand() * s;
-        const gy = rand() * s;
-        const baseAngle = -0.78 + (rand() - 0.5) * 0.55;
-        const strokes = 3 + Math.floor(rand() * 5);
+      // Pojedyncze i lekko parowane rysy skalne (czytelne na zbliżeniu, bez powtarzalnych „wysp”)
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (let i = 0; i < 155; i++) {
+        const x = rand() * s;
+        const y = rand() * s;
+        const len = 6 + rand() * 11;
+        const angle = -0.78 + (rand() - 0.5) * 0.95;
+        const bend = (rand() - 0.5) * 3.8;
+        const isStrong = i % 3 === 0;
 
-        for (let k = 0; k < strokes; k++) {
-          const offsetAngle = baseAngle + Math.PI / 2;
-          const step = (k - strokes / 2) * (3.2 + rand() * 2.2);
-          const x = (gx + Math.cos(offsetAngle) * step + (rand() - 0.5) * 8 + s) % s;
-          const y = (gy + Math.sin(offsetAngle) * step + (rand() - 0.5) * 8 + s) % s;
-          const len = 10 + rand() * 18;
-          const angle = baseAngle + (rand() - 0.5) * 0.22;
-          const bend = (rand() - 0.5) * 5.5;
-          const isHeavy = k === 0 || rand() > 0.68;
+        drawWrapped(s, x, y, 22, (px, py) => {
+          const mx = px + Math.cos(angle) * (len * 0.5) + bend * 0.45;
+          const my = py + Math.sin(angle) * (len * 0.5) + bend;
+          const ex = px + Math.cos(angle) * len;
+          const ey = py + Math.sin(angle) * len;
 
-          drawWrapped(s, x, y, 32, (px, py) => {
-            const mx = px + Math.cos(angle) * (len * 0.5) + bend * 0.45;
-            const my = py + Math.sin(angle) * (len * 0.5) + bend;
-            const ex = px + Math.cos(angle) * len;
-            const ey = py + Math.sin(angle) * len;
-
-            if (isHeavy) {
-              ctx.strokeStyle = 'rgba(248, 247, 242, 0.48)';
-              ctx.lineWidth = 1.6;
-              ctx.beginPath();
-              ctx.moveTo(px - 1.1, py - 1.1);
-              ctx.lineTo(mx - 1.1, my - 1.1);
-              ctx.lineTo(ex - 1.1, ey - 1.1);
-              ctx.stroke();
-            }
-
-            ctx.strokeStyle = isHeavy
-              ? 'rgba(54, 51, 48, 0.62)'
-              : 'rgba(84, 80, 75, 0.44)';
-            ctx.lineWidth = isHeavy ? 1.45 : 0.95;
-            ctx.lineCap = 'round';
-            ctx.lineJoin = 'round';
+          if (isStrong) {
+            ctx.strokeStyle = 'rgba(250, 249, 245, 0.42)';
+            ctx.lineWidth = 1.3;
             ctx.beginPath();
-            ctx.moveTo(px, py);
-            ctx.lineTo(mx, my);
-            ctx.lineTo(ex, ey);
+            ctx.moveTo(px - 1, py - 1);
+            ctx.lineTo(mx - 1, my - 1);
+            ctx.lineTo(ex - 1, ey - 1);
             ctx.stroke();
-          });
-        }
-      }
+          }
 
-      for (let i = 0; i < 48; i++) {
-        const x = rand() * s;
-        const y = rand() * s;
-        const w = 3 + rand() * 5;
-        const h = 2 + rand() * 4;
-        const rot = rand() * Math.PI;
-        drawWrapped(s, x, y, 10, (px, py) => {
-          ctx.save();
-          ctx.translate(px, py);
-          ctx.rotate(rot);
-          ctx.fillStyle = 'rgba(58, 55, 51, 0.34)';
+          ctx.strokeStyle = isStrong
+            ? 'rgba(66, 62, 57, 0.52)'
+            : 'rgba(92, 88, 82, 0.36)';
+          ctx.lineWidth = isStrong ? 1.25 : 0.95;
           ctx.beginPath();
-          ctx.moveTo(0, -h);
-          ctx.lineTo(w, h * 0.7);
-          ctx.lineTo(-w * 0.8, h * 0.4);
-          ctx.closePath();
-          ctx.fill();
-          ctx.restore();
+          ctx.moveTo(px, py);
+          ctx.lineTo(mx, my);
+          ctx.lineTo(ex, ey);
+          ctx.stroke();
         });
       }
     });
     map.addImage(TOPO_PATTERN_IDS.rock, img, { pixelRatio: 2 });
   }
 
-  // 10. Kosodrzewina
+  // 10. Kosodrzewina: naturalna zieleń z wyraźnymi drobnymi kępkami
   if (!map.hasImage(TOPO_PATTERN_IDS.scrub)) {
     const img = renderCanvasIcon(256, (ctx, s) => {
-      ctx.fillStyle = 'rgba(170, 208, 128, 0.8)';
+      ctx.fillStyle = 'rgba(182, 212, 146, 0.74)';
       ctx.fillRect(0, 0, s, s);
 
       const rand = createSeededRandom(7391);
       const tuftColors = [
-        'rgba(74, 128, 48, 0.62)',
-        'rgba(92, 148, 60, 0.56)',
-        'rgba(58, 108, 38, 0.58)',
+        'rgba(82, 130, 56, 0.52)',
+        'rgba(98, 148, 68, 0.48)',
+        'rgba(66, 112, 44, 0.5)',
       ];
 
-      for (let i = 0; i < 150; i++) {
+      for (let i = 0; i < 165; i++) {
         const x = rand() * s;
         const y = rand() * s;
-        const scale = 0.85 + rand() * 0.75;
+        const scale = 0.8 + rand() * 0.65;
         const color = tuftColors[Math.floor(rand() * tuftColors.length)];
 
-        drawWrapped(s, x, y, 10, (px, py) => {
+        drawWrapped(s, x, y, 8, (px, py) => {
           ctx.fillStyle = color;
           ctx.beginPath();
-          ctx.arc(px, py, 1.9 * scale, 0, Math.PI * 2);
-          ctx.arc(px + 2.8 * scale, py + 1.0 * scale, 1.45 * scale, 0, Math.PI * 2);
-          ctx.arc(px - 2.3 * scale, py + 1.3 * scale, 1.4 * scale, 0, Math.PI * 2);
-          ctx.arc(px + 0.5 * scale, py - 2.0 * scale, 1.25 * scale, 0, Math.PI * 2);
-          ctx.fill();
-
-          ctx.fillStyle = 'rgba(222, 242, 188, 0.42)';
-          ctx.beginPath();
-          ctx.arc(px - 0.8 * scale, py - 0.8 * scale, 0.95 * scale, 0, Math.PI * 2);
+          ctx.arc(px, py, 1.65 * scale, 0, Math.PI * 2);
+          ctx.arc(px + 2.3 * scale, py + 0.8 * scale, 1.25 * scale, 0, Math.PI * 2);
+          ctx.arc(px - 1.9 * scale, py + 1.0 * scale, 1.2 * scale, 0, Math.PI * 2);
           ctx.fill();
         });
       }
@@ -521,46 +452,22 @@ export function registerTopoIcons(map: maplibregl.Map): void {
     map.addImage(TOPO_PATTERN_IDS.scrub, img, { pixelRatio: 2 });
   }
 
-  // 11. Lodowce i wieczne płaty śniegu (jasny lodowy błękit + delikatne, miękkie rysy firnowe)
+  // 11. Lodowce i wieczne płaty śniegu
   if (!map.hasImage(TOPO_PATTERN_IDS.glacier)) {
     const img = renderCanvasIcon(256, (ctx, s) => {
       ctx.fillStyle = 'rgba(222, 239, 253, 0.96)';
       ctx.fillRect(0, 0, s, s);
 
       const rand = createSeededRandom(55109);
-
-      // Miękkie plamy bieli śniegu i chłodnego cienia lodu
-      for (let i = 0; i < 24; i++) {
-        const x = rand() * s;
-        const y = rand() * s;
-        const rx = 18 + rand() * 34;
-        const ry = 10 + rand() * 20;
-        const rot = -0.35 + (rand() - 0.5) * 0.5;
-        const shade =
-          rand() > 0.45 ? 'rgba(255, 255, 255, 0.48)' : 'rgba(170, 212, 245, 0.28)';
-
-        drawWrapped(s, x, y, 56, (px, py) => {
-          ctx.save();
-          ctx.translate(px, py);
-          ctx.rotate(rot);
-          ctx.fillStyle = shade;
-          ctx.beginPath();
-          ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.restore();
-        });
-      }
-
-      // Delikatne, lekko falujące kreski firnu/szczelin lodowcowych (bez ostrej siatki)
       ctx.lineCap = 'round';
-      for (let i = 0; i < 40; i++) {
+      for (let i = 0; i < 45; i++) {
         const x = rand() * s;
         const y = rand() * s;
-        const len = 16 + rand() * 28;
+        const len = 14 + rand() * 24;
         const angle = -0.32 + (rand() - 0.5) * 0.4;
-        const curve = (rand() - 0.5) * 8;
+        const curve = (rand() - 0.5) * 7;
 
-        drawWrapped(s, x, y, 48, (px, py) => {
+        drawWrapped(s, x, y, 40, (px, py) => {
           const cx = px + Math.cos(angle) * (len * 0.5) - Math.sin(angle) * curve;
           const cy = py + Math.sin(angle) * (len * 0.5) + Math.cos(angle) * curve;
           const ex = px + Math.cos(angle) * len;
@@ -568,7 +475,7 @@ export function registerTopoIcons(map: maplibregl.Map): void {
 
           ctx.strokeStyle =
             i % 3 === 0 ? 'rgba(92, 162, 222, 0.28)' : 'rgba(128, 186, 234, 0.2)';
-          ctx.lineWidth = i % 3 === 0 ? 1.2 : 0.85;
+          ctx.lineWidth = i % 3 === 0 ? 1.1 : 0.8;
           ctx.beginPath();
           ctx.moveTo(px, py);
           ctx.quadraticCurveTo(cx, cy, ex, ey);

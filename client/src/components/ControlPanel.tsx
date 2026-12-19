@@ -46,6 +46,7 @@ export function ControlPanel({
   const usingVectorTrails = Boolean(
     serverStatus?.hasLocalVectorTrails && sourceMode === 'pc-local'
   );
+  const hgtCount = serverStatus?.hgtInfo?.fileCount ?? 0;
 
   return (
     <div className="absolute top-3 left-3 z-10 w-80 max-w-[calc(100vw-1.5rem)] rounded-2xl bg-slate-900/90 backdrop-blur-md border border-slate-700/80 shadow-2xl text-slate-100">
@@ -131,6 +132,15 @@ export function ControlPanel({
                   </span>
                   <span
                     className={`px-2 py-0.5 rounded-full border ${
+                      serverStatus.hasLocalHillshade
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                        : 'bg-slate-900 border-slate-800 text-slate-500'
+                    }`}
+                  >
+                    Cień HD: {serverStatus.hasLocalHillshade ? 'OK' : 'Brak'}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full border ${
                       valhallaLocal
                         ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
                         : 'bg-sky-500/10 border-sky-500/30 text-sky-300'
@@ -142,10 +152,14 @@ export function ControlPanel({
 
                 <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
                   <HardDrive className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                  {serverStatus.files.length > 0 ? (
+                  {serverStatus.files.length > 0 || hgtCount > 0 ? (
                     <span className="truncate">
-                      Pliki PMTiles:{' '}
-                      <strong className="text-slate-200">{serverStatus.files.length}</strong>
+                      PMTiles: <strong className="text-slate-200">{serverStatus.files.length}</strong>
+                      {hgtCount > 0 && (
+                        <>
+                          {' '}• LiDAR .hgt: <strong className="text-slate-200">{hgtCount}</strong>
+                        </>
+                      )}
                     </span>
                   ) : (
                     <span>Wrzuć .pmtiles do server/data/ (npm run data:tatry)</span>

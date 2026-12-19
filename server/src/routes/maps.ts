@@ -3,6 +3,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { LocalDemService } from '../services/demService.js';
+import { HgtService } from '../services/hgtService.js';
 import { checkValhallaStatus } from './routing.js';
 
 export interface MapFileInfo {
@@ -10,16 +11,20 @@ export interface MapFileInfo {
   sizeBytes: number;
   sizeMB: number;
   updatedAt: string;
-  role: 'basemap' | 'trails' | 'dem' | 'other';
+  role: 'basemap' | 'trails' | 'dem' | 'hillshade' | 'other';
   url: string;
 }
 
 const SAFE_FILENAME_REGEX = /^[a-zA-Z0-9._-]+\.pmtiles$/;
+const TILE_Y_PNG_REGEX = /^(\d+)\.png$/;
 
 function detectRole(filename: string): MapFileInfo['role'] {
   const lower = filename.toLowerCase();
   if (lower.includes('dem') || lower.includes('elev') || lower.includes('terrarium')) {
     return 'dem';
+  }
+  if (lower.includes('hillshade') || lower.includes('relief') || lower.includes('shading')) {
+    return 'hillshade';
   }
   if (lower.includes('trail') || lower.includes('szlak') || lower.includes('hiking')) {
     return 'trails';
@@ -34,6 +39,23 @@ function detectRole(filename: string): MapFileInfo['role'] {
     return 'basemap';
   }
   return 'other';
+}
+
+function parseTileParams(params: { z: string; x: string; yFile: string }): {
+  z: number;
+  x: number;
+  y: number;
+} | null {
+  const yMatch = TILE_Y_PNG_REGEX.exec(params.yFile);
+  if (!yMatch) return null;
+  const z = Number.parseInt(params.z, 10);
+  const x = Number.parseInt(params.x, 10);
+  const y = Number.parseInt(yMatch[1], 10);
+  if (!Number.isInteger(z) || !Number.isInteger(x) || !Number.isInteger(y)) return null;
+  if (z < 0 || z > 20 || x < 0 || y < 0) return null;
+  const limit = 2 ** z;
+  if (x >= limit || y >= limit) return null;
+  return { z, x, y };
 }
 
 async function fileExists(filePath: string): Promise<boolean> {
@@ -51,7 +73,7 @@ async function sendGeoJsonFile(filePath: string, reply: FastifyReply) {
     return reply
       .code(200)
       .header('Content-Type', 'application/geo+json; charset=utf-8')
-      .header('Cache-Control', 'public, max-age=3600')
+      .header('Cache-Control', 'no-cache')
       .send(content);
   } catch {
     return reply
@@ -67,10 +89,12 @@ export async function registerMapRoutes(
   demService: LocalDemService
 ) {
   await fsp.mkdir(dataDir, { recursive: true });
+  const hgtService = new HgtService(dataDir);
+  await hgtService.reload();
 
-  // 1. Status serwera, lista plików PMTiles, stan DEM, Topo HD i lokalnej Valhalli
+  // 1. Status serwera, lista plików PMTiles, stan DEM/HGT, hillshade, Topo HD i lokalnej Valhalli
   app.get('/api/status', async () => {
-    await demService.reload();
+    await Promise.all([demService.reload(), hgtService.reload()]);
 
     const entries = await fsp.readdir(dataDir, { withFileTypes: true });
     const files: MapFileInfo[] = [];
@@ -94,6 +118,9 @@ export async function registerMapRoutes(
       files.find((f) => f.role === 'basemap') ?? files.find((f) => f.role === 'other') ?? null;
     const trails = files.find((f) => f.role === 'trails') ?? null;
     const dem = files.find((f) => f.role === 'dem') ?? null;
+    const hillshade = files.find((f) => f.role === 'hillshade') ?? null;
+    const hgtInfo = hgtService.getInfo();
+
     const [valhalla, hasLocalTopoTerrain, hasLocalVectorTrails, hasLocalTopoAids] =
       await Promise.all([
         checkValhallaStatus(),
@@ -102,47 +129,111 @@ export async function registerMapRoutes(
         fileExists(path.join(dataDir, 'topo-aids.geojson')),
       ]);
 
+    const hasPmtilesDem = demService.hasDem();
+
     return {
       status: 'ok',
       dataDir,
       hasLocalBasemap: Boolean(basemap),
       hasLocalTrails: Boolean(trails),
-      hasLocalDem: demService.hasDem(),
+      hasLocalDem: hasPmtilesDem || hgtInfo.available,
+      hasLocalHillshade: Boolean(hillshade) || hgtInfo.available,
+      hasLocalHgt: hgtInfo.available,
       hasLocalTopoTerrain,
       hasLocalVectorTrails,
       hasLocalTopoAids,
-      demInfo: demService.getInfo(),
+      demInfo: hasPmtilesDem
+        ? demService.getInfo()
+        : {
+            available: hgtInfo.available,
+            filename: hgtInfo.filename,
+            minZoom: hgtInfo.minZoom,
+            maxZoom: hgtInfo.demMaxZoom,
+            bounds: hgtInfo.bounds,
+          },
+      hgtInfo,
       valhalla,
       detected: {
         basemap: basemap?.name ?? null,
         trails: trails?.name ?? null,
         dem: dem?.name ?? null,
+        hillshade: hillshade?.name ?? null,
       },
       files,
     };
   });
 
-  // 2. Lokalne obiekty górskie (szczyty, przełęcze, schroniska, stawy)
+  // 2. Kafelki wysokości Terrarium RGB generowane w locie z plików .hgt
+  app.get(
+    '/tiles/hgt-dem/:z/:x/:yFile',
+    async (
+      req: FastifyRequest<{ Params: { z: string; x: string; yFile: string } }>,
+      reply: FastifyReply
+    ) => {
+      const coords = parseTileParams(req.params);
+      if (!coords) {
+        return reply.code(400).send({ error: 'Nieprawidłowe współrzędne kafelka' });
+      }
+
+      const buf = await hgtService.getDemTile(coords.z, coords.x, coords.y);
+      if (!buf) {
+        return reply.code(404).send();
+      }
+
+      return reply
+        .code(200)
+        .header('Content-Type', 'image/png')
+        .header('Cache-Control', 'public, max-age=86400')
+        .send(buf);
+    }
+  );
+
+  // 3. Kafelki wielokierunkowego cieniowania + stromizny (RGBA) generowane w locie z plików .hgt
+  app.get(
+    '/tiles/hgt-hillshade/:z/:x/:yFile',
+    async (
+      req: FastifyRequest<{ Params: { z: string; x: string; yFile: string } }>,
+      reply: FastifyReply
+    ) => {
+      const coords = parseTileParams(req.params);
+      if (!coords) {
+        return reply.code(400).send({ error: 'Nieprawidłowe współrzędne kafelka' });
+      }
+
+      const buf = await hgtService.getHillshadeTile(coords.z, coords.x, coords.y);
+      if (!buf) {
+        return reply.code(404).send();
+      }
+
+      return reply
+        .code(200)
+        .header('Content-Type', 'image/png')
+        .header('Cache-Control', 'public, max-age=86400')
+        .send(buf);
+    }
+  );
+
+  // 4. Lokalne obiekty górskie (szczyty, przełęcze, lodowce, schroniska, stawy)
   app.get('/api/pois', async (_req, reply: FastifyReply) => {
     return sendGeoJsonFile(path.join(dataDir, 'topo-pois.geojson'), reply);
   });
 
-  // 3. Lokalne pokrycie alpejskie (skały, piargi, kosodrzewina, hale, lodowczyki, urwiska)
+  // 5. Lokalne pokrycie alpejskie (skały, piargi, kosodrzewina, hale, lodowczyki, urwiska)
   app.get('/api/topo-terrain', async (_req, reply: FastifyReply) => {
     return sendGeoJsonFile(path.join(dataDir, 'topo-terrain.geojson'), reply);
   });
 
-  // 4. Lokalne wektorowe szlaki turystyczne w prawdziwych kolorach
+  // 6. Lokalne wektorowe szlaki turystyczne w prawdziwych kolorach
   app.get('/api/topo-trails', async (_req, reply: FastifyReply) => {
     return sendGeoJsonFile(path.join(dataDir, 'topo-trails.geojson'), reply);
   });
 
-  // 5. Lokalne łańcuchy, drabinki, klamry i via ferraty z ocenami trudności
+  // 7. Lokalne łańcuchy, drabinki, klamry i via ferraty z ocenami trudności
   app.get('/api/topo-aids', async (_req, reply: FastifyReply) => {
     return sendGeoJsonFile(path.join(dataDir, 'topo-aids.geojson'), reply);
   });
 
-  // 6. Obsługa HEAD /maps/:filename
+  // 8. Obsługa HEAD /maps/:filename
   app.head(
     '/maps/:filename',
     async (req: FastifyRequest<{ Params: { filename: string } }>, reply: FastifyReply) => {
@@ -170,7 +261,7 @@ export async function registerMapRoutes(
     }
   );
 
-  // 7. Obsługa GET /maps/:filename z pełnym wsparciem HTTP Range (206 Partial Content)
+  // 9. Obsługa GET /maps/:filename z pełnym wsparciem HTTP Range (206 Partial Content)
   app.get(
     '/maps/:filename',
     async (req: FastifyRequest<{ Params: { filename: string } }>, reply: FastifyReply) => {

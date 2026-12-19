@@ -20,4 +20,7 @@ server/data/*.geojson
 .DS_Store
 Thumbs.db
 
+server/lidar-raw/
+server/data/*.mbtiles
+server/data/lidar-cache/
 

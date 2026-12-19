@@ -288,6 +288,7 @@ export function MapView({
   } | null>(null);
   const lastMapHoverIdxRef = useRef<number | null>(null);
   const isFirstStyleRun = useRef(true);
+  const lastStyleKeyRef = useRef<string>('online');
   const lastDetailZoomState = useRef<boolean | null>(null);
 
   const sourceModeRef = useRef<MapSourceMode>(sourceMode);
@@ -597,7 +598,7 @@ export function MapView({
       });
     }
 
-	    // 1b. Lodowce i lodowczyki
+    // 1b. Lodowce i lodowczyki
     if (!map.getLayer(OVERLAY_IDS.topoGlacierLabelLayer)) {
       map.addLayer({
         id: OVERLAY_IDS.topoGlacierLabelLayer,
@@ -621,7 +622,6 @@ export function MapView({
         },
       });
     }
-
 
     // 2. Przełęcze
     if (!map.getLayer(OVERLAY_IDS.topoPassLayer)) {
@@ -791,7 +791,7 @@ export function MapView({
       const currentDetailMode = detailModeRef.current;
       const status = serverStatusRef.current;
       const baseUrl = getServerBaseUrl();
-      const demConfig = getActiveDemConfig(status);
+      const demConfig = getActiveDemConfig(status, currentSourceMode);
 
       // Rejestracja ikon, plakietek VF i bezszwowych faktur HiDPI (256×256 @2x)
       registerTopoIcons(map);
@@ -821,7 +821,7 @@ export function MapView({
             minzoom: 10.5,
             filter: ['==', ['get', 'kind'], 'fell'],
             paint: {
-              'fill-color': '#e7eed2',
+              'fill-color': '#eeefe8',
               'fill-opacity': 0.88,
             },
           },
@@ -918,14 +918,23 @@ export function MapView({
         );
       }
 
-      // 2. Cieniowanie terenu – NAD fakturami, POD wodą
+      // 2. Cieniowanie terenu – NAD fakturami, POD wodą (lokalny hillshade RGBA z .pmtiles/.hgt lub fallback MapLibre)
+      const localHillshadeFile = status?.detected.hillshade ?? null;
+      const usePmtilesHillshade = Boolean(localHillshadeFile && currentSourceMode === 'pc-local');
+      const useHgtHillshade = Boolean(
+        !localHillshadeFile && status?.hasLocalHgt && currentSourceMode === 'pc-local'
+      );
+      const useLocalHillshade = usePmtilesHillshade || useHgtHillshade;
+
       if (!map.getSource(OVERLAY_IDS.demSource)) {
         map.addSource(OVERLAY_IDS.demSource, {
           type: 'raster-dem',
           tiles: [demConfig.tileUrl],
           encoding: 'terrarium',
           tileSize: 256,
+          ...(demConfig.minzoom !== undefined ? { minzoom: demConfig.minzoom } : {}),
           maxzoom: demConfig.maxzoom,
+          ...(demConfig.bounds ? { bounds: demConfig.bounds } : {}),
         });
       }
 
@@ -936,11 +945,11 @@ export function MapView({
             type: 'hillshade',
             source: OVERLAY_IDS.demSource,
             layout: {
-              visibility: currentLayers.hillshade ? 'visible' : 'none',
+              visibility: currentLayers.hillshade && !useLocalHillshade ? 'visible' : 'none',
             },
             paint: {
               'hillshade-illumination-direction': 315,
-              'hillshade-exaggeration': status?.hasLocalDem ? 0.38 : 0.26,
+              'hillshade-exaggeration': demConfig.isLocal ? 0.38 : 0.26,
               'hillshade-shadow-color': '#5a6778',
               'hillshade-highlight-color': '#fffef9',
               'hillshade-accent-color': '#8592a1',
@@ -950,6 +959,44 @@ export function MapView({
         );
       }
 
+      if (useLocalHillshade) {
+        if (!map.getSource(OVERLAY_IDS.localHillshadeSource)) {
+          if (usePmtilesHillshade && localHillshadeFile) {
+            map.addSource(OVERLAY_IDS.localHillshadeSource, {
+              type: 'raster',
+              url: `pmtiles://${baseUrl}/maps/${encodeURIComponent(localHillshadeFile)}`,
+              tileSize: 256,
+            });
+          } else {
+            map.addSource(OVERLAY_IDS.localHillshadeSource, {
+              type: 'raster',
+              tiles: [`${baseUrl}/tiles/hgt-hillshade/{z}/{x}/{y}.png?v=2`],
+              tileSize: 256,
+              minzoom: status?.hgtInfo?.minZoom ?? 8,
+              maxzoom: status?.hgtInfo?.hillshadeMaxZoom ?? 14,
+              ...(status?.hgtInfo?.bounds ? { bounds: status.hgtInfo.bounds } : {}),
+            });
+          }
+        }
+        if (!map.getLayer(OVERLAY_IDS.localHillshadeLayer)) {
+          map.addLayer(
+            {
+              id: OVERLAY_IDS.localHillshadeLayer,
+              type: 'raster',
+              source: OVERLAY_IDS.localHillshadeSource,
+              layout: {
+                visibility: currentLayers.hillshade ? 'visible' : 'none',
+              },
+              paint: {
+                'raster-opacity': ['interpolate',['linear'],['zoom'],8,0.85,14,0.9,16,0.65],
+                'raster-resampling': 'linear',
+              },
+            },
+            terrainBeforeId
+          );
+        }
+      }
+
       // 3. Delikatne, chłodnoszare warstwice wektorowe – POD wodą i drogami, rzadkie podpisy (720 px)
       if (!map.getSource(OVERLAY_IDS.contourSource)) {
         const contourUrl = getContourProtocolUrl(demConfig.tileUrl, demConfig.maxzoom);
@@ -957,6 +1004,7 @@ export function MapView({
           type: 'vector',
           tiles: [contourUrl],
           maxzoom: 16,
+          ...(demConfig.bounds ? { bounds: demConfig.bounds } : {}),
         });
       }
 
@@ -1189,7 +1237,7 @@ export function MapView({
       // 6. Via ferraty, łańcuchy, drabinki i klamry (nad szlakami, pod etykietami szczytów)
       ensureTopoAidLayers(map, firstSymbolLayerId);
 
-      // 7. Szczyty, przełęcze, schroniska i stawy
+      // 7. Szczyty, przełęcze, lodowce, schroniska i stawy
       ensureTopoPoiLayers(map);
 
       // 8. Opcjonalna warstwa Góry HD (przykrywa wektor i ikony, pod trasą)
@@ -1287,7 +1335,6 @@ export function MapView({
 
     for (const layerId of AID_INTERACTIVE_LAYERS) {
       map.on('mousemove', layerId, (e) => {
-        // Jeśli aktywny jest podgląd trasy z wykresu lub tryb Góry HD, nie dublujemy dymków
         if (detailModeRef.current === 'outdoor-hd' && map.getZoom() >= DETAIL_ZOOM_THRESHOLD) {
           aidPopup.remove();
           return;
@@ -1362,6 +1409,7 @@ export function MapView({
       map.remove();
       mapRef.current = null;
       isFirstStyleRun.current = true;
+      lastStyleKeyRef.current = 'online';
       lastDetailZoomState.current = null;
       lastMapHoverIdxRef.current = null;
     };
@@ -1374,7 +1422,7 @@ export function MapView({
     map.getCanvas().style.cursor = isPlanningMode ? 'crosshair' : '';
   }, [isPlanningMode]);
 
-  // Zmiana źródła podkładu Online <-> Lokalny PC (z isFirstStyleRun oraz { diff: false })
+  // Zmiana źródła podkładu Online <-> Lokalny PC lub pojawienie się nowych plików DEM/hillshade/.hgt
   useEffect(() => {
     if (isFirstStyleRun.current) {
       isFirstStyleRun.current = false;
@@ -1384,14 +1432,28 @@ export function MapView({
     const map = mapRef.current;
     if (!map) return;
 
-    if (sourceMode === 'pc-local' && serverStatus?.detected.basemap) {
+    const useLocal = sourceMode === 'pc-local' && Boolean(serverStatus?.detected.basemap);
+    const nextKey = useLocal
+      ? `local:${serverStatus!.detected.basemap}:${serverStatus!.detected.dem ?? ''}:${serverStatus!.detected.hillshade ?? ''}:${serverStatus!.hgtInfo?.signature ?? ''}`
+      : 'online';
+
+    if (nextKey === lastStyleKeyRef.current) return;
+    lastStyleKeyRef.current = nextKey;
+
+    if (useLocal && serverStatus?.detected.basemap) {
       map.setStyle(buildLocalPcStyle(serverStatus.detected.basemap), { diff: false });
-    } else if (sourceMode === 'online') {
+    } else {
       map.setStyle(ONLINE_BASEMAP_STYLE_URL, { diff: false });
     }
-  }, [sourceMode, serverStatus?.detected.basemap]);
+  }, [
+    sourceMode,
+    serverStatus?.detected.basemap,
+    serverStatus?.detected.dem,
+    serverStatus?.detected.hillshade,
+    serverStatus?.hgtInfo?.signature,
+  ]);
 
-  // Przełączanie widoczności szlaków (wektorowe HD vs Waymarked), cieniowania i warstwic
+  // Przełączanie widoczności szlaków, cieniowania i warstwic
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !map.isStyleLoaded()) return;
@@ -1422,11 +1484,21 @@ export function MapView({
       );
     }
 
+    const useLocalHillshade = Boolean(
+      (serverStatus?.detected.hillshade || serverStatus?.hasLocalHgt) && sourceMode === 'pc-local'
+    );
     if (map.getLayer(OVERLAY_IDS.hillshadeLayer)) {
       map.setLayoutProperty(
         OVERLAY_IDS.hillshadeLayer,
         'visibility',
-        layers.hillshade ? 'visible' : 'none'
+        layers.hillshade && !useLocalHillshade ? 'visible' : 'none'
+      );
+    }
+    if (map.getLayer(OVERLAY_IDS.localHillshadeLayer)) {
+      map.setLayoutProperty(
+        OVERLAY_IDS.localHillshadeLayer,
+        'visibility',
+        layers.hillshade && useLocalHillshade ? 'visible' : 'none'
       );
     }
 
@@ -1437,7 +1509,13 @@ export function MapView({
     if (map.getLayer(OVERLAY_IDS.contourLabelLayer)) {
       map.setLayoutProperty(OVERLAY_IDS.contourLabelLayer, 'visibility', contourVis);
     }
-  }, [layers, sourceMode, serverStatus?.hasLocalVectorTrails]);
+  }, [
+    layers,
+    sourceMode,
+    serverStatus?.hasLocalVectorTrails,
+    serverStatus?.detected.hillshade,
+    serverStatus?.hasLocalHgt,
+  ]);
 
   // Odświeżenie danych Topo HD po kliknięciu "Odśwież status serwera"
   useEffect(() => {

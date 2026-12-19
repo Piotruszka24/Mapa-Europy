@@ -1,6 +1,6 @@
 import type { StyleSpecification } from 'maplibre-gl';
 import { getServerBaseUrl } from '../services/serverApi';
-import type { ServerStatus } from '../types/map';
+import type { MapSourceMode, ServerStatus } from '../types/map';
 
 // Szybki podkład wektorowy całej Europy (OpenFreeMap)
 export const ONLINE_BASEMAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
@@ -33,8 +33,6 @@ export const OVERLAY_IDS = {
   topoGlacierOutlineLayer: 'euromap-topo-glacier-outline',
   topoCliffLineLayer: 'euromap-topo-cliff-line',
   topoCliffTickLayer: 'euromap-topo-cliff-ticks',
-  topoWaterLabelLayer: 'euromap-topo-water-labels',
-  topoGlacierLabelLayer: 'euromap-topo-glacier-labels',
   // Szlaki wektorowe w prawdziwych kolorach (Etap 5.5A)
   topoTrailsSource: 'euromap-topo-trails-source',
   topoTrailsCasingLayer: 'euromap-topo-trails-casing',
@@ -51,15 +49,18 @@ export const OVERLAY_IDS = {
   topoVfPointLayer: 'euromap-topo-vf-points',
   topoAidLineLayer: 'euromap-topo-aid-lines',
   topoAidPointLayer: 'euromap-topo-aid-points',
-  // Rzeźba terenu i warstwice
+  // Rzeźba terenu, lokalny hillshade RGBA i warstwice
   demSource: 'euromap-dem-source',
   hillshadeLayer: 'euromap-hillshade-layer',
+  localHillshadeSource: 'euromap-local-hillshade-source',
+  localHillshadeLayer: 'euromap-local-hillshade-layer',
   contourSource: 'euromap-contour-source',
   contourLineLayer: 'euromap-contour-lines',
   contourLabelLayer: 'euromap-contour-labels',
-  // Szczyty, przełęcze, schroniska i stawy
+  // Szczyty, przełęcze, lodowce, schroniska i stawy
   topoPoisSource: 'euromap-topo-pois-source',
   topoWaterLabelLayer: 'euromap-topo-water-labels',
+  topoGlacierLabelLayer: 'euromap-topo-glacier-labels',
   topoPassLayer: 'euromap-topo-passes',
   topoViewpointLayer: 'euromap-topo-viewpoints',
   topoPeakLayer: 'euromap-topo-peaks',
@@ -69,20 +70,44 @@ export const OVERLAY_IDS = {
   outdoorHdLayer: 'euromap-outdoor-hd-layer',
 } as const;
 
-export function getActiveDemConfig(serverStatus: ServerStatus | null): {
+export function getActiveDemConfig(
+  serverStatus: ServerStatus | null,
+  sourceMode: MapSourceMode = 'online'
+): {
   tileUrl: string;
+  minzoom?: number;
   maxzoom: number;
+  bounds?: [number, number, number, number];
+  isLocal: boolean;
 } {
-  if (serverStatus?.hasLocalDem) {
+  if (sourceMode === 'pc-local') {
     const baseUrl = getServerBaseUrl();
-    return {
-      tileUrl: `${baseUrl}/tiles/dem/{z}/{x}/{y}.png`,
-      maxzoom: Math.min(serverStatus.demInfo?.maxZoom ?? 13, 14),
-    };
+
+    if (serverStatus?.detected.dem) {
+      return {
+        tileUrl: `${baseUrl}/tiles/dem/{z}/{x}/{y}.png`,
+        minzoom: serverStatus.demInfo?.minZoom,
+        maxzoom: Math.min(serverStatus.demInfo?.maxZoom ?? 13, 14),
+        bounds: serverStatus.demInfo?.bounds ?? undefined,
+        isLocal: true,
+      };
+    }
+
+    if (serverStatus?.hasLocalHgt) {
+      return {
+        tileUrl: `${baseUrl}/tiles/hgt-dem/{z}/{x}/{y}.png`,
+        minzoom: serverStatus.hgtInfo?.minZoom ?? 8,
+        maxzoom: serverStatus.hgtInfo?.demMaxZoom ?? 13,
+        bounds: serverStatus.hgtInfo?.bounds ?? undefined,
+        isLocal: true,
+      };
+    }
   }
+
   return {
     tileUrl: ONLINE_DEM_TILE_URL,
     maxzoom: 12,
+    isLocal: false,
   };
 }
 

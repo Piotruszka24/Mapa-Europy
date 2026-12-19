@@ -7,7 +7,7 @@ export interface ServerMapFile {
   sizeBytes: number;
   sizeMB: number;
   updatedAt: string;
-  role: 'basemap' | 'trails' | 'dem' | 'other';
+  role: 'basemap' | 'trails' | 'dem' | 'hillshade' | 'other';
   url: string;
 }
 
@@ -19,16 +19,31 @@ export interface ServerDemInfo {
   bounds: [number, number, number, number] | null;
 }
 
+export interface ServerHgtInfo {
+  available: boolean;
+  filename: string | null;
+  fileCount: number;
+  minZoom: number;
+  maxZoom: number;
+  demMaxZoom: number;
+  hillshadeMaxZoom: number;
+  bounds: [number, number, number, number] | null;
+  signature: string;
+}
+
 export interface ServerStatus {
   status: 'ok';
   dataDir: string;
   hasLocalBasemap: boolean;
   hasLocalTrails: boolean;
   hasLocalDem: boolean;
+  hasLocalHillshade?: boolean;
+  hasLocalHgt?: boolean;
   hasLocalTopoTerrain?: boolean;
   hasLocalVectorTrails?: boolean;
   hasLocalTopoAids?: boolean;
   demInfo?: ServerDemInfo;
+  hgtInfo?: ServerHgtInfo;
   valhalla?: {
     mode: 'local' | 'online';
     url: string;
@@ -37,6 +52,7 @@ export interface ServerStatus {
     basemap: string | null;
     trails: string | null;
     dem: string | null;
+    hillshade?: string | null;
   };
   files: ServerMapFile[];
 }

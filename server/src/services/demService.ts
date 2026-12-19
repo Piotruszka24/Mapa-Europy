@@ -4,6 +4,12 @@ import { PMTiles, type RangeResponse, type Source } from 'pmtiles';
 import { PNG } from 'pngjs';
 import type { HgtService } from './hgtService.js';
 
+interface ElevationPoi {
+  lat: number;
+  lng: number;
+  ele: number;
+}
+
 class NodeFileSource implements Source {
   private readonly filePath: string;
   private handle: fsp.FileHandle | null = null;
@@ -35,6 +41,12 @@ class NodeFileSource implements Source {
 }
 
 const MAX_DECODED_TILE_CACHE = 96;
+
+// Parametry przyciągania wysokości do szczytów i przełęczy z OSM (topo-pois.geojson)
+const SNAP_FULL_M = 20; // pełna wysokość z etykiety do 20 m
+const SNAP_BLEND_M = 35; // płynne przejście do .hgt między 20 a 35 m
+const SNAP_MAX_DIFF_M = 35; // ignoruj, jeśli punkt leży >35 m niżej/wyżej (np. ściana)
+const SNAP_LAT_DEG = 0.00035; // szybki filtr wstępny (~39 m)
 
 function lngLatToTilePixel(lng: number, lat: number, zoom: number, tileSize = 256) {
   const clampedLat = Math.max(-85.05112878, Math.min(85.05112878, lat));
@@ -93,6 +105,10 @@ export class LocalDemService {
   private bounds: [number, number, number, number] | null = null;
   private readonly decodedTileCache = new Map<string, PNG | null>();
 
+  private pois: ElevationPoi[] = [];
+  private poisLoaded = false;
+  private poisMtimeMs = 0;
+
   constructor(dataDir: string) {
     this.dataDir = dataDir;
   }
@@ -102,9 +118,92 @@ export class LocalDemService {
     this.hgtService = hgtService;
   }
 
-  /** Skanuje server/data/ i ładuje (lub przeładowuje) lokalny plik dem*.pmtiles */
+  /** Ładuje (lub przeładowuje po zmianie) szczyty i przełęcze z topo-pois.geojson */
+  private async reloadPois(): Promise<void> {
+    const poisPath = path.join(this.dataDir, 'topo-pois.geojson');
+    try {
+      const stat = await fsp.stat(poisPath);
+      if (this.poisLoaded && stat.mtimeMs === this.poisMtimeMs) {
+        return;
+      }
+
+      const raw = await fsp.readFile(poisPath, 'utf-8');
+      const parsed = JSON.parse(raw) as {
+        features?: Array<{
+          geometry?: { type?: string; coordinates?: unknown };
+          properties?: { kind?: string; ele?: unknown };
+        }>;
+      };
+
+      const list: ElevationPoi[] = [];
+      for (const f of parsed.features ?? []) {
+        const kind = f.properties?.kind;
+        if (kind !== 'peak' && kind !== 'pass') continue;
+        const ele = f.properties?.ele;
+        if (typeof ele !== 'number' || !Number.isFinite(ele)) continue;
+        const coords = f.geometry?.coordinates;
+        if (
+          f.geometry?.type === 'Point' &&
+          Array.isArray(coords) &&
+          typeof coords[0] === 'number' &&
+          typeof coords[1] === 'number'
+        ) {
+          list.push({ lng: coords[0], lat: coords[1], ele });
+        }
+      }
+
+      this.pois = list;
+      this.poisMtimeMs = stat.mtimeMs;
+      this.poisLoaded = true;
+    } catch {
+      this.pois = [];
+      this.poisLoaded = true;
+    }
+  }
+
+  private async ensurePoisLoaded(): Promise<void> {
+    if (!this.poisLoaded) {
+      await this.reloadPois();
+    }
+  }
+
+  private applyPoiSnap(lng: number, lat: number, baseEle: number): number {
+    if (this.pois.length === 0) return baseEle;
+
+    const cosLat = Math.cos((lat * Math.PI) / 180);
+    const lngDegLimit = SNAP_LAT_DEG / Math.max(0.2, cosLat);
+
+    let bestDist = SNAP_BLEND_M;
+    let bestEle: number | null = null;
+
+    for (let i = 0; i < this.pois.length; i++) {
+      const poi = this.pois[i];
+      if (Math.abs(poi.lat - lat) > SNAP_LAT_DEG) continue;
+      if (Math.abs(poi.lng - lng) > lngDegLimit) continue;
+      if (Math.abs(poi.ele - baseEle) > SNAP_MAX_DIFF_M) continue;
+
+      const dx = (poi.lng - lng) * 111_320 * cosLat;
+      const dy = (poi.lat - lat) * 110_540;
+      const dist = Math.hypot(dx, dy);
+
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestEle = poi.ele;
+      }
+    }
+
+    if (bestEle === null) return baseEle;
+    if (bestDist <= SNAP_FULL_M) return bestEle;
+
+    const t = (SNAP_BLEND_M - bestDist) / (SNAP_BLEND_M - SNAP_FULL_M);
+    return baseEle + (bestEle - baseEle) * t;
+  }
+
+  /** Skanuje server/data/ i ładuje (lub przeładowuje) lokalny plik dem*.pmtiles oraz POI */
   async reload(): Promise<void> {
     await fsp.mkdir(this.dataDir, { recursive: true });
+    await this.reloadPois();
+
     const entries = await fsp.readdir(this.dataDir, { withFileTypes: true });
     const demEntry = entries.find((e) => {
       if (!e.isFile() || !e.name.endsWith('.pmtiles')) return false;
@@ -224,10 +323,14 @@ export class LocalDemService {
   }
 
   /**
-   * Odczytuje dokładną wysokość n.p.m. z lokalnego DEM PMTiles lub bezpośrednio z .hgt.
-   * Zwraca null, jeśli punkt leży poza zasięgiem lokalnych danych.
+   * Odczytuje wysokość n.p.m. z lokalnego DEM PMTiles lub .hgt,
+   * z przyciąganiem do oficjalnych wysokości szczytów i przełęczy OSM.
    */
   async sampleElevation(lng: number, lat: number): Promise<number | null> {
+    await this.ensurePoisLoaded();
+
+    let baseEle: number | null = null;
+
     if (this.archive && this.bounds) {
       const [minLon, minLat, maxLon, maxLat] = this.bounds;
       if (lng >= minLon && lng <= maxLon && lat >= minLat && lat <= maxLat) {
@@ -239,26 +342,32 @@ export class LocalDemService {
 
           const ele = sampleBilinearTerrarium(png, px, py);
           if (Number.isFinite(ele) && ele > -500 && ele < 9000) {
-            return Number(ele.toFixed(1));
+            baseEle = ele;
+            break;
           }
         }
       }
     }
 
-    if (this.hgtService?.hasFiles()) {
+    if (baseEle === null && this.hgtService?.hasFiles()) {
       const ele = await this.hgtService.getElevation(lat, lng);
       if (ele !== null && Number.isFinite(ele) && ele > -500 && ele < 9000) {
-        return Number(ele.toFixed(1));
+        baseEle = ele;
       }
     }
 
-    return null;
+    if (baseEle === null) return null;
+
+    const snapped = this.applyPoiSnap(lng, lat, baseEle);
+    return Number(snapped.toFixed(1));
   }
 
   /** Próbkowanie całej tablicy punktów [lng, lat] (np. geometrii trasy) */
-  async sampleBatch(coords: Array<[number, number]>): Promise<Array<number | null>> {
+  async sampleBatch(coords: [number, number][]): Promise<(number | null)[]> {
     if (!this.hasDem()) return coords.map(() => null);
-    const results: Array<number | null> = new Array(coords.length);
+    await this.ensurePoisLoaded();
+
+    const results: (number | null)[] = new Array(coords.length);
     for (let i = 0; i < coords.length; i++) {
       results[i] = await this.sampleElevation(coords[i][0], coords[i][1]);
     }

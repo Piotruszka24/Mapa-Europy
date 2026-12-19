@@ -36,6 +36,31 @@ function detectRole(filename: string): MapFileInfo['role'] {
   return 'other';
 }
 
+async function fileExists(filePath: string): Promise<boolean> {
+  try {
+    await fsp.access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function sendGeoJsonFile(filePath: string, reply: FastifyReply) {
+  try {
+    const content = await fsp.readFile(filePath, 'utf-8');
+    return reply
+      .code(200)
+      .header('Content-Type', 'application/geo+json; charset=utf-8')
+      .header('Cache-Control', 'public, max-age=3600')
+      .send(content);
+  } catch {
+    return reply
+      .code(200)
+      .header('Content-Type', 'application/geo+json; charset=utf-8')
+      .send({ type: 'FeatureCollection', features: [] });
+  }
+}
+
 export async function registerMapRoutes(
   app: FastifyInstance,
   dataDir: string,
@@ -43,7 +68,7 @@ export async function registerMapRoutes(
 ) {
   await fsp.mkdir(dataDir, { recursive: true });
 
-  // 1. Status serwera, lista plików PMTiles, stan DEM i lokalnej Valhalli
+  // 1. Status serwera, lista plików PMTiles, stan DEM, Topo HD i lokalnej Valhalli
   app.get('/api/status', async () => {
     await demService.reload();
 
@@ -69,7 +94,11 @@ export async function registerMapRoutes(
       files.find((f) => f.role === 'basemap') ?? files.find((f) => f.role === 'other') ?? null;
     const trails = files.find((f) => f.role === 'trails') ?? null;
     const dem = files.find((f) => f.role === 'dem') ?? null;
-    const valhalla = await checkValhallaStatus();
+    const [valhalla, hasLocalTopoTerrain, hasLocalVectorTrails] = await Promise.all([
+      checkValhallaStatus(),
+      fileExists(path.join(dataDir, 'topo-terrain.geojson')),
+      fileExists(path.join(dataDir, 'topo-trails.geojson')),
+    ]);
 
     return {
       status: 'ok',
@@ -77,6 +106,8 @@ export async function registerMapRoutes(
       hasLocalBasemap: Boolean(basemap),
       hasLocalTrails: Boolean(trails),
       hasLocalDem: demService.hasDem(),
+      hasLocalTopoTerrain,
+      hasLocalVectorTrails,
       demInfo: demService.getInfo(),
       valhalla,
       detected: {
@@ -90,23 +121,20 @@ export async function registerMapRoutes(
 
   // 2. Lokalne obiekty górskie (szczyty, przełęcze, schroniska, stawy)
   app.get('/api/pois', async (_req, reply: FastifyReply) => {
-    const poisPath = path.join(dataDir, 'topo-pois.geojson');
-    try {
-      const content = await fsp.readFile(poisPath, 'utf-8');
-      return reply
-        .code(200)
-        .header('Content-Type', 'application/geo+json; charset=utf-8')
-        .header('Cache-Control', 'public, max-age=3600')
-        .send(content);
-    } catch {
-      return reply
-        .code(200)
-        .header('Content-Type', 'application/geo+json; charset=utf-8')
-        .send({ type: 'FeatureCollection', features: [] });
-    }
+    return sendGeoJsonFile(path.join(dataDir, 'topo-pois.geojson'), reply);
   });
 
-  // 3. Obsługa HEAD /maps/:filename
+  // 3. Lokalne pokrycie alpejskie (skały, piargi, kosodrzewina, hale, lodowczyki, urwiska)
+  app.get('/api/topo-terrain', async (_req, reply: FastifyReply) => {
+    return sendGeoJsonFile(path.join(dataDir, 'topo-terrain.geojson'), reply);
+  });
+
+  // 4. Lokalne wektorowe szlaki turystyczne w prawdziwych kolorach
+  app.get('/api/topo-trails', async (_req, reply: FastifyReply) => {
+    return sendGeoJsonFile(path.join(dataDir, 'topo-trails.geojson'), reply);
+  });
+
+  // 5. Obsługa HEAD /maps/:filename
   app.head(
     '/maps/:filename',
     async (req: FastifyRequest<{ Params: { filename: string } }>, reply: FastifyReply) => {
@@ -134,7 +162,7 @@ export async function registerMapRoutes(
     }
   );
 
-  // 4. Obsługa GET /maps/:filename z pełnym wsparciem HTTP Range (206 Partial Content)
+  // 6. Obsługa GET /maps/:filename z pełnym wsparciem HTTP Range (206 Partial Content)
   app.get(
     '/maps/:filename',
     async (req: FastifyRequest<{ Params: { filename: string } }>, reply: FastifyReply) => {

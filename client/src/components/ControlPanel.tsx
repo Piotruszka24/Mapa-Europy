@@ -40,6 +40,12 @@ export function ControlPanel({
 
   const canUseLocalPc = Boolean(serverStatus?.hasLocalBasemap);
   const valhallaLocal = serverStatus?.valhalla?.mode === 'local';
+  const hasTopoHd = Boolean(
+    serverStatus?.hasLocalTopoTerrain && serverStatus?.hasLocalVectorTrails
+  );
+  const usingVectorTrails = Boolean(
+    serverStatus?.hasLocalVectorTrails && sourceMode === 'pc-local'
+  );
 
   return (
     <div className="absolute top-3 left-3 z-10 w-80 max-w-[calc(100vw-1.5rem)] rounded-2xl bg-slate-900/90 backdrop-blur-md border border-slate-700/80 shadow-2xl text-slate-100">
@@ -107,6 +113,15 @@ export function ControlPanel({
                   </span>
                   <span
                     className={`px-2 py-0.5 rounded-full border ${
+                      hasTopoHd
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                        : 'bg-slate-900 border-slate-800 text-slate-500'
+                    }`}
+                  >
+                    Topo HD: {hasTopoHd ? 'OK' : 'Brak'}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full border ${
                       serverStatus.hasLocalDem
                         ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
                         : 'bg-slate-900 border-slate-800 text-slate-500'
@@ -165,7 +180,7 @@ export function ControlPanel({
                 disabled={!canUseLocalPc}
                 title={
                   canUseLocalPc
-                    ? 'Użyj lokalnego pliku PMTiles z dysku PC (styl górski)'
+                    ? 'Użyj lokalnego pliku PMTiles z dysku PC (styl alpejski HD)'
                     : 'Pobierz mapę komendą: npm run data:tatry -w server'
                 }
                 className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-medium transition ${
@@ -199,7 +214,12 @@ export function ControlPanel({
             >
               <span className="flex items-center gap-2">
                 <Route className="w-4 h-4 text-amber-400" />
-                Szlaki turystyczne Europy
+                <span>
+                  Szlaki{' '}
+                  <span className="text-[10px] text-slate-400">
+                    ({usingVectorTrails ? 'Wektor HD' : 'Waymarked'})
+                  </span>
+                </span>
               </span>
               <span className="text-[10px] uppercase">{layers.trails ? 'WŁ' : 'WYŁ'}</span>
             </button>

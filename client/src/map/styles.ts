@@ -5,7 +5,7 @@ import type { ServerStatus } from '../types/map';
 // Szybki podkład wektorowy całej Europy (OpenFreeMap)
 export const ONLINE_BASEMAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
 
-// Oficjalna warstwa szlaków pieszych Europy (Waymarked Trails)
+// Oficjalna warstwa szlaków pieszych Europy (Waymarked Trails – używana online)
 export const ONLINE_TRAILS_TILE_URL = 'https://tile.waymarkedtrails.org/hiking/{z}/{x}/{y}.png';
 
 // Kafelki wysokościowe Terrarium DEM
@@ -15,7 +15,7 @@ export const ONLINE_DEM_TILE_URL =
 // Ostra warstwa topograficzna Góry HD (Freemap Outdoor) dostępna po przybliżeniu >= z11
 export const ONLINE_OUTDOOR_HD_TILE_URL = 'https://outdoor.tiles.freemap.sk/{z}/{x}/{y}';
 
-// Czcionki wektorowe (kompatybilne z Protomaps i maplibre-contour)
+// Czcionki wektorowe (kompatybilne z Protomaps i maplibre-contour: Regular, Medium, Italic)
 export const VECTOR_GLYPHS_URL =
   'https://protomaps.github.io/basemaps-assets/fonts/{fontstack}/{range}.pbf';
 
@@ -23,19 +23,36 @@ export const VECTOR_GLYPHS_URL =
 export const DETAIL_ZOOM_THRESHOLD = 11;
 
 export const OVERLAY_IDS = {
+  // Teren alpejski (Etap 5.5A)
+  topoTerrainSource: 'euromap-topo-terrain-source',
+  topoFellLayer: 'euromap-topo-fell',
+  topoScrubLayer: 'euromap-topo-scrub',
+  topoRockLayer: 'euromap-topo-rock',
+  topoScreeLayer: 'euromap-topo-scree',
+  topoGlacierLayer: 'euromap-topo-glacier',
+  topoCliffLineLayer: 'euromap-topo-cliff-line',
+  topoCliffTickLayer: 'euromap-topo-cliff-ticks',
+  // Szlaki wektorowe w prawdziwych kolorach (Etap 5.5A)
+  topoTrailsSource: 'euromap-topo-trails-source',
+  topoTrailsCasingLayer: 'euromap-topo-trails-casing',
+  topoTrailsLineLayer: 'euromap-topo-trails-line',
+  // Szlaki rastrowe (Waymarked Trails – fallback online)
   trailsSource: 'euromap-trails-source',
   trailsLayer: 'euromap-trails-layer',
+  // Rzeźba terenu i warstwice
   demSource: 'euromap-dem-source',
   hillshadeLayer: 'euromap-hillshade-layer',
   contourSource: 'euromap-contour-source',
   contourLineLayer: 'euromap-contour-lines',
   contourLabelLayer: 'euromap-contour-labels',
+  // Szczyty, przełęcze, schroniska i stawy
   topoPoisSource: 'euromap-topo-pois-source',
   topoWaterLabelLayer: 'euromap-topo-water-labels',
   topoPassLayer: 'euromap-topo-passes',
   topoViewpointLayer: 'euromap-topo-viewpoints',
   topoPeakLayer: 'euromap-topo-peaks',
   topoHutLayer: 'euromap-topo-huts',
+  // Opcjonalna nakładka Góry HD
   outdoorHdSource: 'euromap-outdoor-hd-source',
   outdoorHdLayer: 'euromap-outdoor-hd-layer',
 } as const;
@@ -58,7 +75,8 @@ export function getActiveDemConfig(serverStatus: ServerStatus | null): {
 }
 
 /**
- * Górski styl wektorowy dla lokalnych plików Protomaps PMTiles.
+ * Kontrastowy styl alpejski dla lokalnych plików Protomaps PMTiles (zbliżony do Mapy.com).
+ * Faktury piargów, skał, kosodrzewiny, hillshade i warstwice trafiają POD warstwę water-fill.
  */
 export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
   const baseUrl = getServerBaseUrl();
@@ -79,14 +97,14 @@ export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
       {
         id: 'background',
         type: 'background',
-        paint: { 'background-color': '#f3f2ea' },
+        paint: { 'background-color': '#f5f4ee' },
       },
       {
         id: 'earth',
         type: 'fill',
         source: 'protomaps',
         'source-layer': 'earth',
-        paint: { 'fill-color': '#f4f3ec' },
+        paint: { 'fill-color': '#f6f5ef' },
       },
       {
         id: 'landcover-forest',
@@ -94,7 +112,7 @@ export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
         source: 'protomaps',
         'source-layer': 'landcover',
         filter: ['in', ['get', 'kind'], ['literal', ['forest', 'wood']]],
-        paint: { 'fill-color': '#cde3b7', 'fill-opacity': 0.88 },
+        paint: { 'fill-color': '#b9db96', 'fill-opacity': 0.94 },
       },
       {
         id: 'landcover-scrub-grass',
@@ -102,7 +120,7 @@ export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
         source: 'protomaps',
         'source-layer': 'landcover',
         filter: ['in', ['get', 'kind'], ['literal', ['scrub', 'grassland', 'grass', 'meadow']]],
-        paint: { 'fill-color': '#e1edd0', 'fill-opacity': 0.72 },
+        paint: { 'fill-color': '#e4efcf', 'fill-opacity': 0.85 },
       },
       {
         id: 'landcover-rock',
@@ -110,7 +128,7 @@ export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
         source: 'protomaps',
         'source-layer': 'landcover',
         filter: ['in', ['get', 'kind'], ['literal', ['barren', 'rock', 'bare_rock', 'scree']]],
-        paint: { 'fill-color': '#dad7cf', 'fill-opacity': 0.85 },
+        paint: { 'fill-color': '#c7c4bc', 'fill-opacity': 0.88 },
       },
       {
         id: 'landcover-glacier',
@@ -118,7 +136,7 @@ export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
         source: 'protomaps',
         'source-layer': 'landcover',
         filter: ['in', ['get', 'kind'], ['literal', ['glacier', 'snow', 'ice']]],
-        paint: { 'fill-color': '#dff2fb', 'fill-opacity': 0.92 },
+        paint: { 'fill-color': '#e5f5fd', 'fill-opacity': 0.94 },
       },
       {
         id: 'landuse-forest-park',
@@ -130,7 +148,7 @@ export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
           ['get', 'kind'],
           ['literal', ['forest', 'wood', 'nature_reserve', 'national_park', 'park']],
         ],
-        paint: { 'fill-color': '#c7dfb1', 'fill-opacity': 0.55 },
+        paint: { 'fill-color': '#b5d692', 'fill-opacity': 0.36 },
       },
       {
         id: 'landuse-urban',
@@ -138,18 +156,18 @@ export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
         source: 'protomaps',
         'source-layer': 'landuse',
         filter: ['in', ['get', 'kind'], ['literal', ['residential', 'commercial', 'industrial']]],
-        paint: { 'fill-color': '#e7e2d7', 'fill-opacity': 0.7 },
+        paint: { 'fill-color': '#e9e3d6', 'fill-opacity': 0.78 },
       },
-      // Jeziora i stawy górskie (WYŁĄCZNIE poligony – nie zalewa potoków!)
+      // Jeziora i stawy górskie (NAD fakturami, hillshade i warstwicami; bez outline, żeby nie rysować szwów kafelków)
       {
         id: 'water-fill',
         type: 'fill',
         source: 'protomaps',
         'source-layer': 'water',
         filter: ['==', ['geometry-type'], 'Polygon'],
-        paint: { 'fill-color': '#9bd0f5' },
+        paint: { 'fill-color': '#8cc6f2' },
       },
-      // Potoki, strumienie i rzeki (w Protomaps v4 linie cieków są w warstwie water)
+      // Potoki, strumienie i rzeki
       {
         id: 'waterway-stream',
         type: 'line',
@@ -161,8 +179,8 @@ export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
           'line-join': 'round',
         },
         paint: {
-          'line-color': '#5ca7db',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.7, 14, 1.8],
+          'line-color': '#4997d6',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.7, 14, 1.9],
         },
       },
       {
@@ -171,9 +189,9 @@ export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
         source: 'protomaps',
         'source-layer': 'buildings',
         minzoom: 13,
-        paint: { 'fill-color': '#c8c3b8', 'fill-outline-color': '#9c9689' },
+        paint: { 'fill-color': '#c4bfb4', 'fill-outline-color': '#928c7f' },
       },
-      // Ścieżki i szlaki piesze
+      // Ścieżki i nieznakowane szlaki piesze
       {
         id: 'roads-path-casing',
         type: 'line',
@@ -183,8 +201,8 @@ export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
         filter: ['in', ['get', 'kind'], ['literal', ['path', 'footway', 'steps']]],
         paint: {
           'line-color': '#ffffff',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1.8, 15, 3.6],
-          'line-opacity': 0.65,
+          'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1.5, 15, 2.8],
+          'line-opacity': 0.55,
         },
       },
       {
@@ -195,9 +213,9 @@ export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
         minzoom: 11,
         filter: ['in', ['get', 'kind'], ['literal', ['path', 'footway', 'steps']]],
         paint: {
-          'line-color': '#44403c',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1.0, 15, 2.2],
-          'line-dasharray': [2.5, 2],
+          'line-color': '#57534e',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 11, 0.85, 15, 1.7],
+          'line-dasharray': [2.2, 2.0],
         },
       },
       {
@@ -209,7 +227,7 @@ export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
         filter: ['==', ['get', 'kind'], 'track'],
         paint: {
           'line-color': '#78716c',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 10, 0.9, 15, 2.6],
+          'line-width': ['interpolate', ['linear'], ['zoom'], 10, 0.9, 15, 2.3],
           'line-dasharray': [4, 2],
         },
       },
@@ -234,7 +252,7 @@ export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
         filter: ['in', ['get', 'kind'], ['literal', ['minor_road', 'medium_road']]],
         paint: {
           'line-color': '#94a3b8',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 9, 1.4, 15, 5.5],
+          'line-width': ['interpolate', ['linear'], ['zoom'], 9, 1.4, 15, 5.2],
         },
       },
       {
@@ -245,7 +263,7 @@ export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
         filter: ['in', ['get', 'kind'], ['literal', ['minor_road', 'medium_road']]],
         paint: {
           'line-color': '#ffffff',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.8, 15, 4],
+          'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.8, 15, 3.8],
         },
       },
       {
@@ -256,7 +274,7 @@ export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
         filter: ['in', ['get', 'kind'], ['literal', ['major_road', 'highway']]],
         paint: {
           'line-color': '#b45309',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 6, 1.5, 14, 6.5],
+          'line-width': ['interpolate', ['linear'], ['zoom'], 6, 1.5, 14, 6.2],
         },
       },
       {
@@ -267,7 +285,7 @@ export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
         filter: ['in', ['get', 'kind'], ['literal', ['major_road', 'highway']]],
         paint: {
           'line-color': '#fbbf24',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 6, 0.9, 14, 4.8],
+          'line-width': ['interpolate', ['linear'], ['zoom'], 6, 0.9, 14, 4.5],
         },
       },
       {
@@ -277,13 +295,13 @@ export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
         'source-layer': 'boundaries',
         filter: ['<=', ['get', 'kind_detail'], 2],
         paint: {
-          'line-color': '#6b21a8',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 6, 1.0, 13, 2.2],
+          'line-color': '#7e22ce',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 6, 1.0, 13, 2.0],
           'line-dasharray': [5, 3],
-          'line-opacity': 0.75,
+          'line-opacity': 0.58,
         },
       },
-      // Miejscowości i miasta (szczyty, przełęcze, schroniska i stawy nakłada MapView z /api/pois)
+      // Miejscowości i miasta
       {
         id: 'labels-places',
         type: 'symbol',
@@ -291,7 +309,7 @@ export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
         'source-layer': 'places',
         layout: {
           'text-field': ['coalesce', ['get', 'name:pl'], ['get', 'name']],
-          'text-font': ['Noto Sans Regular'],
+          'text-font': ['Noto Sans Medium'],
           'text-size': [
             'match',
             ['get', 'kind'],
@@ -306,8 +324,8 @@ export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
         },
         paint: {
           'text-color': '#0f172a',
-          'text-halo-color': 'rgba(255, 255, 255, 0.92)',
-          'text-halo-width': 2,
+          'text-halo-color': 'rgba(255, 255, 255, 0.94)',
+          'text-halo-width': 2.1,
         },
       },
     ],

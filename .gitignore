@@ -13,8 +13,11 @@ server/data/*.pmtiles
 server/data/*.rd5
 server/data/*.mapack
 server/data/*.pbf
+server/data/*.geojson
 !server/data/.gitkeep
 
 # Systemowe śmieci
 .DS_Store
 Thumbs.db
+
+

@@ -9,6 +9,7 @@
     "start": "node dist/index.js",
     "data:tatry": "node scripts/download-data.mjs --region=tatry",
     "data:pois:tatry": "node scripts/fetch-topo-pois.mjs",
+    "data:topo:tatry": "node scripts/fetch-topo-features.mjs",
     "data:europe": "node scripts/download-data.mjs --region=europe"
   },
   "dependencies": {

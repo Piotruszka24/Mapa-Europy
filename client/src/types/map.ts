@@ -25,6 +25,8 @@ export interface ServerStatus {
   hasLocalBasemap: boolean;
   hasLocalTrails: boolean;
   hasLocalDem: boolean;
+  hasLocalTopoTerrain?: boolean;
+  hasLocalVectorTrails?: boolean;
   demInfo?: ServerDemInfo;
   valhalla?: {
     mode: 'local' | 'online';

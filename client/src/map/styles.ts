@@ -30,8 +30,11 @@ export const OVERLAY_IDS = {
   topoRockLayer: 'euromap-topo-rock',
   topoScreeLayer: 'euromap-topo-scree',
   topoGlacierLayer: 'euromap-topo-glacier',
+  topoGlacierOutlineLayer: 'euromap-topo-glacier-outline',
   topoCliffLineLayer: 'euromap-topo-cliff-line',
   topoCliffTickLayer: 'euromap-topo-cliff-ticks',
+  topoWaterLabelLayer: 'euromap-topo-water-labels',
+  topoGlacierLabelLayer: 'euromap-topo-glacier-labels',
   // Szlaki wektorowe w prawdziwych kolorach (Etap 5.5A)
   topoTrailsSource: 'euromap-topo-trails-source',
   topoTrailsCasingLayer: 'euromap-topo-trails-casing',
@@ -39,6 +42,15 @@ export const OVERLAY_IDS = {
   // Szlaki rastrowe (Waymarked Trails – fallback online)
   trailsSource: 'euromap-trails-source',
   trailsLayer: 'euromap-trails-layer',
+  // Łańcuchy, drabinki, klamry i via ferraty (Etap 5.5A2)
+  topoAidsSource: 'euromap-topo-aids-source',
+  topoVfCasingLayer: 'euromap-topo-vf-casing',
+  topoVfDarkLayer: 'euromap-topo-vf-dark',
+  topoVfRedLayer: 'euromap-topo-vf-red',
+  topoVfBadgeLayer: 'euromap-topo-vf-badges',
+  topoVfPointLayer: 'euromap-topo-vf-points',
+  topoAidLineLayer: 'euromap-topo-aid-lines',
+  topoAidPointLayer: 'euromap-topo-aid-points',
   // Rzeźba terenu i warstwice
   demSource: 'euromap-dem-source',
   hillshadeLayer: 'euromap-hillshade-layer',
@@ -136,7 +148,7 @@ export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
         source: 'protomaps',
         'source-layer': 'landcover',
         filter: ['in', ['get', 'kind'], ['literal', ['glacier', 'snow', 'ice']]],
-        paint: { 'fill-color': '#e5f5fd', 'fill-opacity': 0.94 },
+        paint: { 'fill-color': '#deeffd', 'fill-opacity': 0.95 },
       },
       {
         id: 'landuse-forest-park',

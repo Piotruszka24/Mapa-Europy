@@ -10,6 +10,7 @@
     "data:tatry": "node scripts/download-data.mjs --region=tatry",
     "data:pois:tatry": "node scripts/fetch-topo-pois.mjs",
     "data:topo:tatry": "node scripts/fetch-topo-features.mjs",
+    "data:aids:tatry": "node scripts/fetch-topo-aids.mjs --region=tatry",
     "data:europe": "node scripts/download-data.mjs --region=europe"
   },
   "dependencies": {

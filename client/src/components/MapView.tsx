@@ -53,6 +53,14 @@ const ROUTE_IDS = {
   hitLayer: 'euromap-route-hit',
 } as const;
 
+const AID_INTERACTIVE_LAYERS = [
+  OVERLAY_IDS.topoVfBadgeLayer,
+  OVERLAY_IDS.topoVfPointLayer,
+  OVERLAY_IDS.topoVfRedLayer,
+  OVERLAY_IDS.topoAidLineLayer,
+  OVERLAY_IDS.topoAidPointLayer,
+] as const;
+
 const EMPTY_FEATURE_COLLECTION: GeoJSON.FeatureCollection = {
   type: 'FeatureCollection',
   features: [],
@@ -125,6 +133,107 @@ function createHoverMarkerElements(): {
   return { root, badge, dot };
 }
 
+/** Buduje bezpieczny dymek (wyłącznie textContent) ze szczegółami via ferraty lub ułatwień */
+function createAidPopupContent(props: Record<string, unknown>): HTMLDivElement {
+  const card = document.createElement('div');
+  card.style.backgroundColor = 'rgba(15, 23, 42, 0.94)';
+  card.style.color = '#f8fafc';
+  card.style.border = '1px solid rgba(148, 163, 184, 0.4)';
+  card.style.borderRadius = '10px';
+  card.style.padding = '7px 10px';
+  card.style.boxShadow = '0 8px 24px rgba(0, 0, 0, 0.45)';
+  card.style.fontFamily = 'system-ui, -apple-system, sans-serif';
+  card.style.fontSize = '11px';
+  card.style.lineHeight = '1.35';
+  card.style.maxWidth = '240px';
+
+  const kind = String(props.kind ?? '');
+  const isVf = kind === 'via_ferrata' || kind === 'vf_point';
+  const name = typeof props.name === 'string' && props.name.trim() ? props.name.trim() : null;
+
+  const header = document.createElement('div');
+  header.style.display = 'flex';
+  header.style.alignItems = 'center';
+  header.style.gap = '6px';
+  header.style.fontWeight = '700';
+
+  if (isVf) {
+    const grade = typeof props.grade === 'string' && props.grade ? props.grade : null;
+    const pill = document.createElement('span');
+    const isExtreme =
+      grade !== null && ['C/D', 'D', 'D/E', 'E', 'E/F', 'F', 'F+'].includes(grade);
+    pill.style.backgroundColor = grade ? (isExtreme ? '#7f1d1d' : '#c81e1e') : '#64748b';
+    pill.style.color = '#ffffff';
+    pill.style.padding = '1px 5px';
+    pill.style.borderRadius = '4px';
+    pill.style.fontSize = '10px';
+    pill.style.fontWeight = '800';
+    pill.textContent = grade ? `VF ${grade}` : 'VF';
+    header.appendChild(pill);
+
+    const title = document.createElement('span');
+    title.textContent = name ?? 'Via ferrata';
+    header.appendChild(title);
+    card.appendChild(header);
+
+    const details = document.createElement('div');
+    details.style.marginTop = '4px';
+    details.style.color = '#cbd5e1';
+    details.style.fontSize = '10px';
+
+    if (grade) {
+      const huesler = typeof props.huesler === 'string' && props.huesler ? ` (${props.huesler})` : '';
+      const rawScale =
+        typeof props.rawScale === 'string' && props.rawScale ? ` • tag OSM: ${props.rawScale}` : '';
+      const src =
+        typeof props.gradeSource === 'string' && props.gradeSource ? ` [${props.gradeSource}]` : '';
+      details.textContent = `Trudność: ${grade}${huesler}${rawScale}${src}`;
+    } else if (typeof props.rawScale === 'string' && props.rawScale) {
+      details.textContent = `Niestandardowy tag OSM: ${props.rawScale}`;
+    } else {
+      details.textContent = 'Brak oceny trudności w bazie OSM';
+    }
+    card.appendChild(details);
+
+    if (typeof props.aidsLabel === 'string' && props.aidsLabel) {
+      const extra = document.createElement('div');
+      extra.style.marginTop = '2px';
+      extra.style.color = '#94a3b8';
+      extra.style.fontSize = '10px';
+      extra.textContent = props.aidsLabel;
+      card.appendChild(extra);
+    }
+  } else {
+    const dot = document.createElement('span');
+    dot.style.width = '8px';
+    dot.style.height = '8px';
+    dot.style.borderRadius = '2px';
+    dot.style.backgroundColor = '#52525b';
+    dot.style.border = '1px solid #ffffff';
+    dot.style.flexShrink = '0';
+    header.appendChild(dot);
+
+    const title = document.createElement('span');
+    title.textContent =
+      typeof props.aidsLabel === 'string' && props.aidsLabel
+        ? props.aidsLabel
+        : 'Ułatwienia na szlaku';
+    header.appendChild(title);
+    card.appendChild(header);
+
+    if (name) {
+      const sub = document.createElement('div');
+      sub.style.marginTop = '2px';
+      sub.style.color = '#cbd5e1';
+      sub.style.fontSize = '10px';
+      sub.textContent = name;
+      card.appendChild(sub);
+    }
+  }
+
+  return card;
+}
+
 function findNearestPointIndex(
   points: AnalyzedRoutePoint[],
   lng: number,
@@ -170,6 +279,7 @@ export function MapView({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markersRef = useRef<maplibregl.Marker[]>([]);
+  const aidPopupRef = useRef<maplibregl.Popup | null>(null);
   const hoverMarkerRef = useRef<{
     marker: maplibregl.Marker;
     badge: HTMLDivElement;
@@ -299,6 +409,155 @@ export function MapView({
     }
   }, []);
 
+  const ensureTopoAidLayers = useCallback((map: maplibregl.Map, beforeId?: string) => {
+    const baseUrl = getServerBaseUrl();
+
+    if (!map.getSource(OVERLAY_IDS.topoAidsSource)) {
+      map.addSource(OVERLAY_IDS.topoAidsSource, {
+        type: 'geojson',
+        data: `${baseUrl}/api/topo-aids`,
+      });
+    }
+
+    // 1. Via ferrata — biała obwódka + naprzemienna ciemno-czerwona linia przerywana
+    if (!map.getLayer(OVERLAY_IDS.topoVfCasingLayer)) {
+      map.addLayer(
+        {
+          id: OVERLAY_IDS.topoVfCasingLayer,
+          type: 'line',
+          source: OVERLAY_IDS.topoAidsSource,
+          minzoom: 11.5,
+          filter: ['==', ['get', 'kind'], 'via_ferrata'],
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': 'rgba(255, 255, 255, 0.94)',
+            'line-width': ['interpolate', ['linear'], ['zoom'], 11.5, 3.2, 15, 5.6],
+          },
+        },
+        beforeId
+      );
+    }
+
+    if (!map.getLayer(OVERLAY_IDS.topoVfDarkLayer)) {
+      map.addLayer(
+        {
+          id: OVERLAY_IDS.topoVfDarkLayer,
+          type: 'line',
+          source: OVERLAY_IDS.topoAidsSource,
+          minzoom: 11.5,
+          filter: ['==', ['get', 'kind'], 'via_ferrata'],
+          layout: { 'line-join': 'round', 'line-cap': 'butt' },
+          paint: {
+            'line-color': '#27272a',
+            'line-width': ['interpolate', ['linear'], ['zoom'], 11.5, 1.6, 15, 3.0],
+          },
+        },
+        beforeId
+      );
+    }
+
+    if (!map.getLayer(OVERLAY_IDS.topoVfRedLayer)) {
+      map.addLayer(
+        {
+          id: OVERLAY_IDS.topoVfRedLayer,
+          type: 'line',
+          source: OVERLAY_IDS.topoAidsSource,
+          minzoom: 11.5,
+          filter: ['==', ['get', 'kind'], 'via_ferrata'],
+          layout: { 'line-join': 'round', 'line-cap': 'butt' },
+          paint: {
+            'line-color': '#dc2626',
+            'line-width': ['interpolate', ['linear'], ['zoom'], 11.5, 1.6, 15, 3.0],
+            'line-dasharray': [1.8, 1.8],
+          },
+        },
+        beforeId
+      );
+    }
+
+    // 2. „Drabinki” na łańcuchach, drabinkach i klamrach (wzdłuż linii i punktowo)
+    if (!map.getLayer(OVERLAY_IDS.topoAidLineLayer)) {
+      map.addLayer(
+        {
+          id: OVERLAY_IDS.topoAidLineLayer,
+          type: 'symbol',
+          source: OVERLAY_IDS.topoAidsSource,
+          minzoom: 13,
+          filter: ['==', ['get', 'kind'], 'aid'],
+          layout: {
+            'symbol-placement': 'line',
+            'symbol-spacing': 115,
+            'icon-image': TOPO_ICON_IDS.ladder,
+            'icon-size': ['interpolate', ['linear'], ['zoom'], 13, 0.72, 15.5, 1.0],
+            'icon-rotation-alignment': 'viewport',
+            'icon-keep-upright': true,
+            'icon-padding': 18,
+          },
+        },
+        beforeId
+      );
+    }
+
+    if (!map.getLayer(OVERLAY_IDS.topoAidPointLayer)) {
+      map.addLayer(
+        {
+          id: OVERLAY_IDS.topoAidPointLayer,
+          type: 'symbol',
+          source: OVERLAY_IDS.topoAidsSource,
+          minzoom: 12.8,
+          filter: ['==', ['get', 'kind'], 'aid_point'],
+          layout: {
+            'icon-image': TOPO_ICON_IDS.ladder,
+            'icon-size': ['interpolate', ['linear'], ['zoom'], 12.8, 0.7, 15.5, 1.0],
+            'icon-padding': 18,
+          },
+        },
+        beforeId
+      );
+    }
+
+    // 3. Plakietki trudności via ferrat (np. [drabinka] C)
+    if (!map.getLayer(OVERLAY_IDS.topoVfBadgeLayer)) {
+      map.addLayer(
+        {
+          id: OVERLAY_IDS.topoVfBadgeLayer,
+          type: 'symbol',
+          source: OVERLAY_IDS.topoAidsSource,
+          minzoom: 12.2,
+          filter: ['==', ['get', 'kind'], 'via_ferrata'],
+          layout: {
+            'symbol-placement': 'line',
+            'symbol-spacing': 155,
+            'icon-image': ['coalesce', ['get', 'badgeIcon'], 'topo-vf-VF'],
+            'icon-size': ['interpolate', ['linear'], ['zoom'], 12.2, 0.78, 15, 1.0],
+            'icon-rotation-alignment': 'viewport',
+            'icon-keep-upright': true,
+            'icon-padding': 20,
+          },
+        },
+        beforeId
+      );
+    }
+
+    if (!map.getLayer(OVERLAY_IDS.topoVfPointLayer)) {
+      map.addLayer(
+        {
+          id: OVERLAY_IDS.topoVfPointLayer,
+          type: 'symbol',
+          source: OVERLAY_IDS.topoAidsSource,
+          minzoom: 12,
+          filter: ['==', ['get', 'kind'], 'vf_point'],
+          layout: {
+            'icon-image': ['coalesce', ['get', 'badgeIcon'], 'topo-vf-VF'],
+            'icon-size': ['interpolate', ['linear'], ['zoom'], 12, 0.76, 15, 1.0],
+            'icon-padding': 20,
+          },
+        },
+        beforeId
+      );
+    }
+  }, []);
+
   const ensureTopoPoiLayers = useCallback((map: maplibregl.Map) => {
     const baseUrl = getServerBaseUrl();
     const isLocal = sourceModeRef.current === 'pc-local';
@@ -314,7 +573,7 @@ export function MapView({
       });
     }
 
-    // 1. Stawy i jeziora górskie (kursywa, wyraźny kontrast na niebieskiej wodzie)
+    // 1. Stawy i jeziora górskie
     if (!map.getLayer(OVERLAY_IDS.topoWaterLabelLayer)) {
       map.addLayer({
         id: OVERLAY_IDS.topoWaterLabelLayer,
@@ -338,7 +597,33 @@ export function MapView({
       });
     }
 
-    // 2. Przełęcze (delikatna kursywa, żeby odróżniały się od szczytów)
+	    // 1b. Lodowce i lodowczyki
+    if (!map.getLayer(OVERLAY_IDS.topoGlacierLabelLayer)) {
+      map.addLayer({
+        id: OVERLAY_IDS.topoGlacierLabelLayer,
+        type: 'symbol',
+        source: OVERLAY_IDS.topoPoisSource,
+        minzoom: 11.5,
+        filter: ['==', ['get', 'kind'], 'glacier'],
+        layout: {
+          'symbol-sort-key': ['get', 'sortKey'],
+          'text-field': ['get', 'name'],
+          'text-font': fontItalic,
+          'text-size': ['interpolate', ['linear'], ['zoom'], 11.5, 10, 15, 12.5],
+          'text-letter-spacing': 0.04,
+          'text-max-width': 10,
+          'text-padding': 4,
+        },
+        paint: {
+          'text-color': '#1e6091',
+          'text-halo-color': 'rgba(255, 255, 255, 0.94)',
+          'text-halo-width': 2.0,
+        },
+      });
+    }
+
+
+    // 2. Przełęcze
     if (!map.getLayer(OVERLAY_IDS.topoPassLayer)) {
       map.addLayer({
         id: OVERLAY_IDS.topoPassLayer,
@@ -410,7 +695,7 @@ export function MapView({
       });
     }
 
-    // 4. Szczyty (czysty trójkąt z halo + mocniejszy krój + hierarchia dla szczytów >= 2200 m)
+    // 4. Szczyty
     if (!map.getLayer(OVERLAY_IDS.topoPeakLayer)) {
       map.addLayer({
         id: OVERLAY_IDS.topoPeakLayer,
@@ -469,7 +754,7 @@ export function MapView({
       });
     }
 
-    // 5. Schroniska górskie (czerwona ikona domku HiDPI + wyraźna nazwa)
+    // 5. Schroniska górskie
     if (!map.getLayer(OVERLAY_IDS.topoHutLayer)) {
       map.addLayer({
         id: OVERLAY_IDS.topoHutLayer,
@@ -508,7 +793,7 @@ export function MapView({
       const baseUrl = getServerBaseUrl();
       const demConfig = getActiveDemConfig(status);
 
-      // Rejestracja ikon i dużych bezszwowych faktur HiDPI (256×256 @2x)
+      // Rejestracja ikon, plakietek VF i bezszwowych faktur HiDPI (256×256 @2x)
       registerTopoIcons(map);
 
       const styleLayers = map.getStyle()?.layers ?? [];
@@ -519,7 +804,7 @@ export function MapView({
           ? 'water'
           : firstSymbolLayerId;
 
-      // 1. Pokrycie alpejskie (hale, kosodrzewina, gołe skały, piargi, lodowczyki) – POD wodą i hillshade
+      // 1. Pokrycie alpejskie (hale, kosodrzewina, gołe skały, piargi, lodowce) – POD wodą i hillshade
       if (!map.getSource(OVERLAY_IDS.topoTerrainSource)) {
         map.addSource(OVERLAY_IDS.topoTerrainSource, {
           type: 'geojson',
@@ -601,18 +886,39 @@ export function MapView({
             id: OVERLAY_IDS.topoGlacierLayer,
             type: 'fill',
             source: OVERLAY_IDS.topoTerrainSource,
-            minzoom: 10.5,
+            minzoom: 9.5,
             filter: ['==', ['get', 'kind'], 'glacier'],
             paint: {
               'fill-pattern': TOPO_PATTERN_IDS.glacier,
-              'fill-opacity': 0.96,
+              'fill-opacity': 0.98,
             },
           },
           terrainBeforeId
         );
       }
 
-      // 2. Cieniowanie terenu – NAD fakturami, POD wodą (lżejsze dla SRTM, żeby nie zamulało skał)
+      // Czysty, przerywany błękitny obrys lodowców (z GeoJSON-a – zero szwów kafelków)
+      if (!map.getLayer(OVERLAY_IDS.topoGlacierOutlineLayer)) {
+        map.addLayer(
+          {
+            id: OVERLAY_IDS.topoGlacierOutlineLayer,
+            type: 'line',
+            source: OVERLAY_IDS.topoTerrainSource,
+            minzoom: 10.5,
+            filter: ['==', ['get', 'kind'], 'glacier'],
+            layout: { 'line-join': 'round', 'line-cap': 'round' },
+            paint: {
+              'line-color': '#5fa8df',
+              'line-width': ['interpolate', ['linear'], ['zoom'], 10.5, 0.8, 14.5, 1.5],
+              'line-dasharray': [4, 1.8],
+              'line-opacity': 0.82,
+            },
+          },
+          terrainBeforeId
+        );
+      }
+
+      // 2. Cieniowanie terenu – NAD fakturami, POD wodą
       if (!map.getSource(OVERLAY_IDS.demSource)) {
         map.addSource(OVERLAY_IDS.demSource, {
           type: 'raster-dem',
@@ -710,7 +1016,7 @@ export function MapView({
         );
       }
 
-      // 4. Urwiska i krawędzie skalne (mocniejszy kontrast i wyraźniejsze ząbki)
+      // 4. Urwiska i krawędzie skalne
       if (!map.getLayer(OVERLAY_IDS.topoCliffLineLayer)) {
         map.addLayer(
           {
@@ -752,7 +1058,7 @@ export function MapView({
         );
       }
 
-      // 5. Szlaki turystyczne: w trybie Lokalny PC ostre wektorowe w prawdziwych kolorach
+      // 5. Szlaki turystyczne
       const useVectorTrails = Boolean(
         status?.hasLocalVectorTrails && currentSourceMode === 'pc-local'
       );
@@ -880,10 +1186,13 @@ export function MapView({
         );
       }
 
-      // 6. Szczyty, przełęcze, schroniska i stawy (ostre ikony HiDPI)
+      // 6. Via ferraty, łańcuchy, drabinki i klamry (nad szlakami, pod etykietami szczytów)
+      ensureTopoAidLayers(map, firstSymbolLayerId);
+
+      // 7. Szczyty, przełęcze, schroniska i stawy
       ensureTopoPoiLayers(map);
 
-      // 7. Opcjonalna warstwa Góry HD (przykrywa wektor i ikony, pod trasą)
+      // 8. Opcjonalna warstwa Góry HD (przykrywa wektor i ikony, pod trasą)
       if (!map.getSource(OVERLAY_IDS.outdoorHdSource)) {
         map.addSource(OVERLAY_IDS.outdoorHdSource, {
           type: 'raster',
@@ -909,10 +1218,10 @@ export function MapView({
         });
       }
 
-      // 8. Warstwa wyznaczonej trasy ZAWSZE na samym wierzchu
+      // 9. Warstwa wyznaczonej trasy ZAWSZE na samym wierzchu
       ensureRouteLayers(map);
     },
-    [ensureRouteLayers, ensureTopoPoiLayers]
+    [ensureRouteLayers, ensureTopoAidLayers, ensureTopoPoiLayers]
   );
 
   // Inicjalizacja instancji MapLibre
@@ -967,6 +1276,56 @@ export function MapView({
       }
     });
 
+    // Nieblokujący dymek hover dla via ferrat, łańcuchów i drabinek
+    const aidPopup = new maplibregl.Popup({
+      closeButton: false,
+      closeOnClick: false,
+      offset: 12,
+      maxWidth: '260px',
+    });
+    aidPopupRef.current = aidPopup;
+
+    for (const layerId of AID_INTERACTIVE_LAYERS) {
+      map.on('mousemove', layerId, (e) => {
+        // Jeśli aktywny jest podgląd trasy z wykresu lub tryb Góry HD, nie dublujemy dymków
+        if (detailModeRef.current === 'outdoor-hd' && map.getZoom() >= DETAIL_ZOOM_THRESHOLD) {
+          aidPopup.remove();
+          return;
+        }
+        const feature = e.features?.[0];
+        if (!feature?.properties) return;
+
+        if (!isPlanningModeRef.current) {
+          map.getCanvas().style.cursor = 'pointer';
+        }
+
+        aidPopup
+          .setLngLat(e.lngLat)
+          .setDOMContent(createAidPopupContent(feature.properties as Record<string, unknown>))
+          .addTo(map);
+
+        const popupEl = aidPopup.getElement();
+        if (popupEl) {
+          popupEl.style.pointerEvents = 'none';
+          const content = popupEl.querySelector('.maplibregl-popup-content') as HTMLElement | null;
+          if (content) {
+            content.style.padding = '0';
+            content.style.background = 'transparent';
+            content.style.boxShadow = 'none';
+          }
+          const tip = popupEl.querySelector('.maplibregl-popup-tip') as HTMLElement | null;
+          if (tip) {
+            tip.style.display = 'none';
+          }
+        }
+      });
+
+      map.on('mouseleave', layerId, () => {
+        aidPopup.remove();
+        map.getCanvas().style.cursor = isPlanningModeRef.current ? 'crosshair' : '';
+      });
+    }
+
     const syncDetailZoomState = () => {
       const available = map.getZoom() >= DETAIL_ZOOM_THRESHOLD;
       if (lastDetailZoomState.current !== available) {
@@ -998,6 +1357,8 @@ export function MapView({
         hoverMarkerRef.current.marker.remove();
         hoverMarkerRef.current = null;
       }
+      aidPopupRef.current?.remove();
+      aidPopupRef.current = null;
       map.remove();
       mapRef.current = null;
       isFirstStyleRun.current = true;
@@ -1092,7 +1453,15 @@ export function MapView({
       const src = map.getSource(OVERLAY_IDS.topoTrailsSource) as maplibregl.GeoJSONSource;
       src.setData(`${baseUrl}/api/topo-trails`);
     }
-  }, [serverStatus?.hasLocalTopoTerrain, serverStatus?.hasLocalVectorTrails]);
+    if (serverStatus?.hasLocalTopoAids && map.getSource(OVERLAY_IDS.topoAidsSource)) {
+      const src = map.getSource(OVERLAY_IDS.topoAidsSource) as maplibregl.GeoJSONSource;
+      src.setData(`${baseUrl}/api/topo-aids`);
+    }
+  }, [
+    serverStatus?.hasLocalTopoTerrain,
+    serverStatus?.hasLocalVectorTrails,
+    serverStatus?.hasLocalTopoAids,
+  ]);
 
   // Błyskawiczne przełączanie Wektor <-> Góry HD
   useEffect(() => {
@@ -1105,6 +1474,9 @@ export function MapView({
         'visibility',
         detailMode === 'outdoor-hd' ? 'visible' : 'none'
       );
+    }
+    if (detailMode === 'outdoor-hd') {
+      aidPopupRef.current?.remove();
     }
   }, [detailMode]);
 

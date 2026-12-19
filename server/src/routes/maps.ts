@@ -94,11 +94,13 @@ export async function registerMapRoutes(
       files.find((f) => f.role === 'basemap') ?? files.find((f) => f.role === 'other') ?? null;
     const trails = files.find((f) => f.role === 'trails') ?? null;
     const dem = files.find((f) => f.role === 'dem') ?? null;
-    const [valhalla, hasLocalTopoTerrain, hasLocalVectorTrails] = await Promise.all([
-      checkValhallaStatus(),
-      fileExists(path.join(dataDir, 'topo-terrain.geojson')),
-      fileExists(path.join(dataDir, 'topo-trails.geojson')),
-    ]);
+    const [valhalla, hasLocalTopoTerrain, hasLocalVectorTrails, hasLocalTopoAids] =
+      await Promise.all([
+        checkValhallaStatus(),
+        fileExists(path.join(dataDir, 'topo-terrain.geojson')),
+        fileExists(path.join(dataDir, 'topo-trails.geojson')),
+        fileExists(path.join(dataDir, 'topo-aids.geojson')),
+      ]);
 
     return {
       status: 'ok',
@@ -108,6 +110,7 @@ export async function registerMapRoutes(
       hasLocalDem: demService.hasDem(),
       hasLocalTopoTerrain,
       hasLocalVectorTrails,
+      hasLocalTopoAids,
       demInfo: demService.getInfo(),
       valhalla,
       detected: {
@@ -134,7 +137,12 @@ export async function registerMapRoutes(
     return sendGeoJsonFile(path.join(dataDir, 'topo-trails.geojson'), reply);
   });
 
-  // 5. Obsługa HEAD /maps/:filename
+  // 5. Lokalne łańcuchy, drabinki, klamry i via ferraty z ocenami trudności
+  app.get('/api/topo-aids', async (_req, reply: FastifyReply) => {
+    return sendGeoJsonFile(path.join(dataDir, 'topo-aids.geojson'), reply);
+  });
+
+  // 6. Obsługa HEAD /maps/:filename
   app.head(
     '/maps/:filename',
     async (req: FastifyRequest<{ Params: { filename: string } }>, reply: FastifyReply) => {
@@ -162,7 +170,7 @@ export async function registerMapRoutes(
     }
   );
 
-  // 6. Obsługa GET /maps/:filename z pełnym wsparciem HTTP Range (206 Partial Content)
+  // 7. Obsługa GET /maps/:filename z pełnym wsparciem HTTP Range (206 Partial Content)
   app.get(
     '/maps/:filename',
     async (req: FastifyRequest<{ Params: { filename: string } }>, reply: FastifyReply) => {

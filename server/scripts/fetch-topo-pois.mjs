@@ -10,20 +10,28 @@ const OUT_FILE = path.join(DATA_DIR, 'topo-pois.geojson');
 // Obszar Tatr, Podhala i okolic (south,west,north,east)
 const BBOX = '49.05,19.65,49.38,20.38';
 
+// Wyłącznie publiczne serwery Overpass w UE (Niemcy, Austria, Francja)
 const OVERPASS_ENDPOINTS = [
   'https://overpass-api.de/api/interpreter',
-  'https://overpass.kumi.systems/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
+  'https://overpass.openstreetmap.fr/api/interpreter',
 ];
 
-const QUERY = `[out:json][timeout:35];
+const QUERY = `[out:json][timeout:60];
 (
-  node["natural"~"^(peak|saddle)$"]["name"](${BBOX});
+  node["natural"~"^(peak|saddle|glacier)$"]["name"](${BBOX});
+  way["natural"="glacier"]["name"](${BBOX});
+  relation["natural"="glacier"]["name"](${BBOX});
   node["tourism"~"^(alpine_hut|wilderness_hut|viewpoint)$"]["name"](${BBOX});
   way["tourism"~"^(alpine_hut|wilderness_hut)$"]["name"](${BBOX});
   way["natural"="water"]["name"](${BBOX});
   relation["natural"="water"]["name"](${BBOX});
 );
 out center tags;`;
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function parseElevation(raw) {
   if (!raw) return null;
@@ -36,6 +44,7 @@ function parseElevation(raw) {
 function classifyElement(tags) {
   if (tags.natural === 'peak') return 'peak';
   if (tags.natural === 'saddle') return 'pass';
+  if (tags.natural === 'glacier') return 'glacier';
   if (tags.tourism === 'alpine_hut' || tags.tourism === 'wilderness_hut') return 'hut';
   if (tags.tourism === 'viewpoint') return 'viewpoint';
   if (tags.natural === 'water') return 'water';
@@ -47,6 +56,7 @@ function computeSortKey(kind, ele) {
   if (kind === 'hut') return 100;
   if (kind === 'peak') return Math.max(200, 4000 - (ele ?? 1200));
   if (kind === 'pass') return Math.max(1500, 4200 - (ele ?? 1000));
+  if (kind === 'glacier') return 2200;
   if (kind === 'water') return 2600;
   return 3500;
 }
@@ -54,23 +64,41 @@ function computeSortKey(kind, ele) {
 async function fetchFromOverpass() {
   let lastErr = null;
   for (const endpoint of OVERPASS_ENDPOINTS) {
-    try {
-      console.log(`Pobieranie szczytów, przełęczy, schronisk i stawów z ${endpoint}...`);
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-          'User-Agent': 'EuroMap-Topo/0.3',
-        },
-        body: `data=${encodeURIComponent(QUERY)}`,
-      });
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 65_000);
+      try {
+        console.log(
+          `Pobieranie szczytów, przełęczy, lodowców, schronisk i stawów z ${endpoint} (próba ${attempt}/2)...`
+        );
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+            Accept: 'application/json',
+            'User-Agent': 'EuroMap-Topo/0.5.5',
+          },
+          body: `data=${encodeURIComponent(QUERY)}`,
+        });
+        const text = await res.text();
+        if (!res.ok) {
+          const preview = text.replace(/\s+/g, ' ').slice(0, 140);
+          throw new Error(`HTTP ${res.status}${preview ? ` (${preview})` : ''}`);
+        }
+        if (!text.trim().startsWith('{')) {
+          const preview = text.replace(/\s+/g, ' ').slice(0, 140);
+          throw new Error(`Serwer zwrócił odpowiedź inną niż JSON: ${preview}`);
+        }
+        return JSON.parse(text);
+      } catch (err) {
+        lastErr = err;
+        const msg = err.name === 'AbortError' ? 'Przekroczono czas oczekiwania (65 s)' : err.message;
+        console.warn(`  Niepowodzenie na ${endpoint}: ${msg}`);
+        if (attempt === 1) await sleep(2500);
+      } finally {
+        clearTimeout(timeoutId);
       }
-      return await res.json();
-    } catch (err) {
-      lastErr = err;
-      console.warn(`  Niepowodzenie na ${endpoint}: ${err.message}`);
     }
   }
   throw lastErr ?? new Error('Nie udało się pobrać danych z Overpass API.');
@@ -123,9 +151,13 @@ async function main() {
     features,
   };
 
-  await fsp.writeFile(OUT_FILE, JSON.stringify(geojson), 'utf-8');
-  const kb = (Buffer.byteLength(JSON.stringify(geojson)) / 1024).toFixed(1);
-  console.log(`Zapisano ${features.length} obiektów górskich (${kb} KB) -> ${OUT_FILE}`);
+  const serialized = JSON.stringify(geojson);
+  await fsp.writeFile(OUT_FILE, serialized, 'utf-8');
+  const kb = (Buffer.byteLength(serialized) / 1024).toFixed(1);
+  const glacierCount = features.filter((f) => f.properties.kind === 'glacier').length;
+  console.log(
+    `Zapisano ${features.length} obiektów górskich (w tym nazwanych lodowców: ${glacierCount}, ${kb} KB) -> ${OUT_FILE}`
+  );
 }
 
 main().catch((err) => {

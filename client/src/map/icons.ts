@@ -6,6 +6,7 @@ export const TOPO_ICON_IDS = {
   hut: 'topo-icon-hut',
   viewpoint: 'topo-icon-viewpoint',
   cliffTick: 'topo-icon-cliff-tick',
+  ladder: 'topo-icon-ladder',
 } as const;
 
 export const TOPO_PATTERN_IDS = {
@@ -15,16 +16,61 @@ export const TOPO_PATTERN_IDS = {
   glacier: 'topo-pattern-glacier',
 } as const;
 
+const VF_GRADE_BADGES = [
+  { id: 'topo-vf-A', label: 'A', extreme: false, unknown: false },
+  { id: 'topo-vf-AB', label: 'A/B', extreme: false, unknown: false },
+  { id: 'topo-vf-B', label: 'B', extreme: false, unknown: false },
+  { id: 'topo-vf-BC', label: 'B/C', extreme: false, unknown: false },
+  { id: 'topo-vf-C', label: 'C', extreme: false, unknown: false },
+  { id: 'topo-vf-CD', label: 'C/D', extreme: true, unknown: false },
+  { id: 'topo-vf-D', label: 'D', extreme: true, unknown: false },
+  { id: 'topo-vf-DE', label: 'D/E', extreme: true, unknown: false },
+  { id: 'topo-vf-E', label: 'E', extreme: true, unknown: false },
+  { id: 'topo-vf-EF', label: 'E/F', extreme: true, unknown: false },
+  { id: 'topo-vf-F', label: 'F', extreme: true, unknown: false },
+  { id: 'topo-vf-FP', label: 'F+', extreme: true, unknown: false },
+  { id: 'topo-vf-VF', label: 'VF', extreme: false, unknown: true },
+] as const;
+
+function renderCanvasRect(
+  width: number,
+  height: number,
+  draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void
+): ImageData {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d')!;
+  draw(ctx, width, height);
+  return ctx.getImageData(0, 0, width, height);
+}
+
 function renderCanvasIcon(
   size: number,
   draw: (ctx: CanvasRenderingContext2D, s: number) => void
 ): ImageData {
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-  draw(ctx, size);
-  return ctx.getImageData(0, 0, size, size);
+  return renderCanvasRect(size, size, (ctx, w) => draw(ctx, w));
+}
+
+function roundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
 }
 
 /** Deterministyczny generator losowy, żeby faktury były zawsze identyczne i bezszwowe */
@@ -36,7 +82,7 @@ function createSeededRandom(seed: number): () => number {
   };
 }
 
-/** Rysuje element z zawijaniem wyłącznie przy krawędziach kafelka (zero szwów, szybsze renderowanie) */
+/** Rysuje element z zawijaniem wyłącznie przy krawędziach kafelka */
 function drawWrapped(
   size: number,
   x: number,
@@ -54,10 +100,11 @@ function drawWrapped(
 }
 
 /**
- * Rejestruje ostre ikony górskie HiDPI (@2x) oraz duże bezszwowe faktury terenu (256×256 @2x).
+ * Rejestruje ostre ikony górskie HiDPI (@2x), plakietki via ferrat, ikonę „drabinki”
+ * oraz duże bezszwowe faktury terenu (256×256 @2x).
  */
 export function registerTopoIcons(map: maplibregl.Map): void {
-  // 1. Szczyt: czysty, ostry ciemny trójkąt z białą obwódką (bez kółka – jak w Mapy.com)
+  // 1. Szczyt: czysty, ostry ciemny trójkąt z białą obwódką
   if (!map.hasImage(TOPO_ICON_IDS.peak)) {
     const img = renderCanvasIcon(32, (ctx, s) => {
       const cx = s / 2;
@@ -168,7 +215,7 @@ export function registerTopoIcons(map: maplibregl.Map): void {
     map.addImage(TOPO_ICON_IDS.viewpoint, img, { pixelRatio: 2 });
   }
 
-  // 5. Ząbek urwiska skalnego (wyraźniejszy, z subtelną jasną obwódką dla kontrastu na skale)
+  // 5. Ząbek urwiska skalnego
   if (!map.hasImage(TOPO_ICON_IDS.cliffTick)) {
     const img = renderCanvasIcon(18, (ctx, s) => {
       const cx = s / 2;
@@ -187,9 +234,86 @@ export function registerTopoIcons(map: maplibregl.Map): void {
     map.addImage(TOPO_ICON_IDS.cliffTick, img, { pixelRatio: 2 });
   }
 
+  // 6. „Drabinka” — ułatwienia na szlaku (łańcuchy, drabinki, klamry – jak w Mapy.com)
+  if (!map.hasImage(TOPO_ICON_IDS.ladder)) {
+    const img = renderCanvasIcon(30, (ctx) => {
+      roundedRectPath(ctx, 2.5, 2.5, 25, 25, 4.5);
+      ctx.fillStyle = '#3f3f46';
+      ctx.fill();
+      ctx.lineWidth = 2.4;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.96)';
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineCap = 'round';
+      ctx.lineWidth = 2.2;
+      // Dwie szyny boczne (lekko pochylone dla czytelności)
+      ctx.beginPath();
+      ctx.moveTo(11, 7.5);
+      ctx.lineTo(11, 22.5);
+      ctx.moveTo(19, 7.5);
+      ctx.lineTo(19, 22.5);
+      ctx.stroke();
+
+      // 4 szczeble
+      ctx.lineWidth = 1.75;
+      for (const y of [10, 13.5, 17, 20.5]) {
+        ctx.beginPath();
+        ctx.moveTo(11, y);
+        ctx.lineTo(19, y);
+        ctx.stroke();
+      }
+    });
+    map.addImage(TOPO_ICON_IDS.ladder, img, { pixelRatio: 2 });
+  }
+
+  // 7. Plakietki trudności via ferrat (A–F+ oraz VF dla nieocenionych w OSM)
+  for (const badge of VF_GRADE_BADGES) {
+    if (map.hasImage(badge.id)) continue;
+    const width = badge.label.length === 1 ? 46 : badge.label.length === 2 ? 56 : 64;
+    const height = 30;
+    const bg = badge.unknown ? '#64748b' : badge.extreme ? '#7f1d1d' : '#c81e1e';
+
+    const img = renderCanvasRect(width, height, (ctx, w, h) => {
+      roundedRectPath(ctx, 2, 2, w - 4, h - 4, 6);
+      ctx.fillStyle = bg;
+      ctx.fill();
+      ctx.lineWidth = 2.4;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.96)';
+      ctx.stroke();
+
+      // Mini-drabinka po lewej stronie
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineCap = 'round';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(9, 7.5);
+      ctx.lineTo(9, 22.5);
+      ctx.moveTo(15.5, 7.5);
+      ctx.lineTo(15.5, 22.5);
+      ctx.stroke();
+
+      ctx.lineWidth = 1.4;
+      for (const y of [10.8, 15, 19.2]) {
+        ctx.beginPath();
+        ctx.moveTo(9, y);
+        ctx.lineTo(15.5, y);
+        ctx.stroke();
+      }
+
+      // Litera / zakres trudności po prawej
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `800 ${badge.label.length >= 3 ? 14 : 16}px system-ui, -apple-system, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(badge.label, 18.5 + (w - 22) / 2, h / 2 + 0.8);
+    });
+    map.addImage(badge.id, img, { pixelRatio: 2 });
+  }
+
   // --- DUŻE BEZSZWOWE FAKTURY ALPEJSKIE HiDPI (256×256 @2x -> 128×128 CSS px) ---
 
-  // 6. Piargi / usypiska kamienne (jasny kremowo-szary podkład + naturalne skupiska kamyków)
+  // 8. Piargi / usypiska kamienne
   if (!map.hasImage(TOPO_PATTERN_IDS.scree)) {
     const img = renderCanvasIcon(256, (ctx, s) => {
       ctx.fillStyle = 'rgba(232, 229, 221, 0.88)';
@@ -197,7 +321,6 @@ export function registerTopoIcons(map: maplibregl.Map): void {
 
       const rand = createSeededRandom(104729);
 
-      // Delikatne nieregularne plamy odcieni, żeby duże piargi nie były płaskie
       for (let i = 0; i < 28; i++) {
         const x = rand() * s;
         const y = rand() * s;
@@ -213,7 +336,6 @@ export function registerTopoIcons(map: maplibregl.Map): void {
 
       const stoneColors = ['#4f4b46', '#6b6660', '#847e76', '#9c968d', '#3f3b37'];
 
-      // Skupiska drobnych kanciastych kamyczków
       for (let c = 0; c < 36; c++) {
         const cx = rand() * s;
         const cy = rand() * s;
@@ -245,7 +367,6 @@ export function registerTopoIcons(map: maplibregl.Map): void {
         }
       }
 
-      // Rozproszony drobny żwir
       for (let i = 0; i < 240; i++) {
         const x = rand() * s;
         const y = rand() * s;
@@ -262,7 +383,7 @@ export function registerTopoIcons(map: maplibregl.Map): void {
     map.addImage(TOPO_PATTERN_IDS.scree, img, { pixelRatio: 2 });
   }
 
-  // 7. Gołe skały / ściany granitowe (wyraźnie ciemniejszy granit + skupiska spękań i załamań)
+  // 9. Gołe skały / ściany granitowe
   if (!map.hasImage(TOPO_PATTERN_IDS.rock)) {
     const img = renderCanvasIcon(256, (ctx, s) => {
       ctx.fillStyle = 'rgba(176, 174, 169, 0.9)';
@@ -270,7 +391,6 @@ export function registerTopoIcons(map: maplibregl.Map): void {
 
       const rand = createSeededRandom(20831);
 
-      // Organiczne płaty jasnego i ciemnego granitu (imitacja załamań skalnych)
       for (let i = 0; i < 42; i++) {
         const x = rand() * s;
         const y = rand() * s;
@@ -292,7 +412,6 @@ export function registerTopoIcons(map: maplibregl.Map): void {
         });
       }
 
-      // Grupy ukośnych rys i spękań skalnych (z parą jasna krawędź + ciemna szczelina)
       for (let g = 0; g < 34; g++) {
         const gx = rand() * s;
         const gy = rand() * s;
@@ -315,7 +434,6 @@ export function registerTopoIcons(map: maplibregl.Map): void {
             const ex = px + Math.cos(angle) * len;
             const ey = py + Math.sin(angle) * len;
 
-            // Jasna krawędź od strony słońca (NW)
             if (isHeavy) {
               ctx.strokeStyle = 'rgba(248, 247, 242, 0.48)';
               ctx.lineWidth = 1.6;
@@ -326,7 +444,6 @@ export function registerTopoIcons(map: maplibregl.Map): void {
               ctx.stroke();
             }
 
-            // Ciemna rysa / spękanie
             ctx.strokeStyle = isHeavy
               ? 'rgba(54, 51, 48, 0.62)'
               : 'rgba(84, 80, 75, 0.44)';
@@ -342,7 +459,6 @@ export function registerTopoIcons(map: maplibregl.Map): void {
         }
       }
 
-      // Krótkie ciemne kliny cienia (drobne progi i załomy)
       for (let i = 0; i < 48; i++) {
         const x = rand() * s;
         const y = rand() * s;
@@ -367,7 +483,7 @@ export function registerTopoIcons(map: maplibregl.Map): void {
     map.addImage(TOPO_PATTERN_IDS.rock, img, { pixelRatio: 2 });
   }
 
-  // 8. Kosodrzewina (wyraźna, soczysta zieleń z naturalnymi kępkami – jak w Mapy.com)
+  // 10. Kosodrzewina
   if (!map.hasImage(TOPO_PATTERN_IDS.scrub)) {
     const img = renderCanvasIcon(256, (ctx, s) => {
       ctx.fillStyle = 'rgba(170, 208, 128, 0.8)';
@@ -405,19 +521,59 @@ export function registerTopoIcons(map: maplibregl.Map): void {
     map.addImage(TOPO_PATTERN_IDS.scrub, img, { pixelRatio: 2 });
   }
 
-  // 9. Lodowczyki / wieczne płaty śniegu
+  // 11. Lodowce i wieczne płaty śniegu (jasny lodowy błękit + delikatne, miękkie rysy firnowe)
   if (!map.hasImage(TOPO_PATTERN_IDS.glacier)) {
-    const img = renderCanvasIcon(128, (ctx, s) => {
-      ctx.fillStyle = 'rgba(236, 248, 255, 0.92)';
+    const img = renderCanvasIcon(256, (ctx, s) => {
+      ctx.fillStyle = 'rgba(222, 239, 253, 0.96)';
       ctx.fillRect(0, 0, s, s);
 
-      ctx.strokeStyle = 'rgba(96, 165, 250, 0.36)';
-      ctx.lineWidth = 1.3;
-      for (let offset = -s; offset < s * 2; offset += 16) {
-        ctx.beginPath();
-        ctx.moveTo(offset, 0);
-        ctx.lineTo(offset + s * 0.55, s);
-        ctx.stroke();
+      const rand = createSeededRandom(55109);
+
+      // Miękkie plamy bieli śniegu i chłodnego cienia lodu
+      for (let i = 0; i < 24; i++) {
+        const x = rand() * s;
+        const y = rand() * s;
+        const rx = 18 + rand() * 34;
+        const ry = 10 + rand() * 20;
+        const rot = -0.35 + (rand() - 0.5) * 0.5;
+        const shade =
+          rand() > 0.45 ? 'rgba(255, 255, 255, 0.48)' : 'rgba(170, 212, 245, 0.28)';
+
+        drawWrapped(s, x, y, 56, (px, py) => {
+          ctx.save();
+          ctx.translate(px, py);
+          ctx.rotate(rot);
+          ctx.fillStyle = shade;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        });
+      }
+
+      // Delikatne, lekko falujące kreski firnu/szczelin lodowcowych (bez ostrej siatki)
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 40; i++) {
+        const x = rand() * s;
+        const y = rand() * s;
+        const len = 16 + rand() * 28;
+        const angle = -0.32 + (rand() - 0.5) * 0.4;
+        const curve = (rand() - 0.5) * 8;
+
+        drawWrapped(s, x, y, 48, (px, py) => {
+          const cx = px + Math.cos(angle) * (len * 0.5) - Math.sin(angle) * curve;
+          const cy = py + Math.sin(angle) * (len * 0.5) + Math.cos(angle) * curve;
+          const ex = px + Math.cos(angle) * len;
+          const ey = py + Math.sin(angle) * len;
+
+          ctx.strokeStyle =
+            i % 3 === 0 ? 'rgba(92, 162, 222, 0.28)' : 'rgba(128, 186, 234, 0.2)';
+          ctx.lineWidth = i % 3 === 0 ? 1.2 : 0.85;
+          ctx.beginPath();
+          ctx.moveTo(px, py);
+          ctx.quadraticCurveTo(cx, cy, ex, ey);
+          ctx.stroke();
+        });
       }
     });
     map.addImage(TOPO_PATTERN_IDS.glacier, img, { pixelRatio: 2 });

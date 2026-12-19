@@ -90,6 +90,7 @@ export async function registerMapRoutes(
 ) {
   await fsp.mkdir(dataDir, { recursive: true });
   const hgtService = new HgtService(dataDir);
+  demService.setHgtService(hgtService);
   await hgtService.reload();
 
   // 1. Status serwera, lista plików PMTiles, stan DEM/HGT, hillshade, Topo HD i lokalnej Valhalli

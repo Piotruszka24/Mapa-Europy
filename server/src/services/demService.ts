@@ -2,6 +2,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { PMTiles, type RangeResponse, type Source } from 'pmtiles';
 import { PNG } from 'pngjs';
+import type { HgtService } from './hgtService.js';
 
 class NodeFileSource implements Source {
   private readonly filePath: string;
@@ -83,6 +84,7 @@ function sampleBilinearTerrarium(png: PNG, px: number, py: number): number {
 
 export class LocalDemService {
   private readonly dataDir: string;
+  private hgtService: HgtService | null = null;
   private source: NodeFileSource | null = null;
   private archive: PMTiles | null = null;
   private filename: string | null = null;
@@ -93,6 +95,11 @@ export class LocalDemService {
 
   constructor(dataDir: string) {
     this.dataDir = dataDir;
+  }
+
+  /** Podpina natywny serwis plików .hgt jako źródło wysokości dla tras i /api/elevation */
+  setHgtService(hgtService: HgtService | null): void {
+    this.hgtService = hgtService;
   }
 
   /** Skanuje server/data/ i ładuje (lub przeładowuje) lokalny plik dem*.pmtiles */
@@ -141,23 +148,43 @@ export class LocalDemService {
   }
 
   hasDem(): boolean {
-    return Boolean(this.archive && this.filename);
+    return Boolean((this.archive && this.filename) || this.hgtService?.hasFiles());
   }
 
   getInfo() {
+    if (this.archive && this.filename) {
+      return {
+        available: true,
+        filename: this.filename,
+        minZoom: this.minZoom,
+        maxZoom: this.maxZoom,
+        bounds: this.bounds,
+      };
+    }
+
+    const hgt = this.hgtService?.getInfo();
     return {
-      available: this.hasDem(),
-      filename: this.filename,
-      minZoom: this.minZoom,
-      maxZoom: this.maxZoom,
-      bounds: this.bounds,
+      available: Boolean(hgt?.available),
+      filename: hgt?.filename ?? null,
+      minZoom: hgt?.minZoom ?? 8,
+      maxZoom: hgt?.demMaxZoom ?? 13,
+      bounds: hgt?.bounds ?? null,
     };
   }
 
   isInsideBounds(lng: number, lat: number): boolean {
-    if (!this.bounds) return false;
-    const [minLon, minLat, maxLon, maxLat] = this.bounds;
-    return lng >= minLon && lng <= maxLon && lat >= minLat && lat <= maxLat;
+    if (this.bounds) {
+      const [minLon, minLat, maxLon, maxLat] = this.bounds;
+      if (lng >= minLon && lng <= maxLon && lat >= minLat && lat <= maxLat) {
+        return true;
+      }
+    }
+    const hgtBounds = this.hgtService?.getInfo().bounds;
+    if (hgtBounds) {
+      const [minLon, minLat, maxLon, maxLat] = hgtBounds;
+      return lng >= minLon && lng <= maxLon && lat >= minLat && lat <= maxLat;
+    }
+    return false;
   }
 
   /** Zwraca surowy bufor PNG kafelka DEM (dla maplibre-contour i hillshade) */
@@ -173,7 +200,6 @@ export class LocalDemService {
     const key = `${z}/${x}/${y}`;
     if (this.decodedTileCache.has(key)) {
       const cached = this.decodedTileCache.get(key) ?? null;
-      // Odświeżenie pozycji LRU
       this.decodedTileCache.delete(key);
       this.decodedTileCache.set(key, cached);
       return cached;
@@ -198,22 +224,30 @@ export class LocalDemService {
   }
 
   /**
-   * Odczytuje dokładną wysokość n.p.m. z lokalnego DEM PMTiles z interpolacją biliniową.
-   * Zwraca null, jeśli punkt leży poza zasięgiem pobranego pliku DEM.
+   * Odczytuje dokładną wysokość n.p.m. z lokalnego DEM PMTiles lub bezpośrednio z .hgt.
+   * Zwraca null, jeśli punkt leży poza zasięgiem lokalnych danych.
    */
   async sampleElevation(lng: number, lat: number): Promise<number | null> {
-    if (!this.archive || !this.isInsideBounds(lng, lat)) return null;
+    if (this.archive && this.bounds) {
+      const [minLon, minLat, maxLon, maxLat] = this.bounds;
+      if (lng >= minLon && lng <= maxLon && lat >= minLat && lat <= maxLat) {
+        const targetZoom = Math.min(this.maxZoom, 14);
+        for (let z = targetZoom; z >= this.minZoom; z--) {
+          const { tileX, tileY, px, py } = lngLatToTilePixel(lng, lat, z, 256);
+          const png = await this.getDecodedTile(z, tileX, tileY);
+          if (!png) continue;
 
-    const targetZoom = Math.min(this.maxZoom, 14);
+          const ele = sampleBilinearTerrarium(png, px, py);
+          if (Number.isFinite(ele) && ele > -500 && ele < 9000) {
+            return Number(ele.toFixed(1));
+          }
+        }
+      }
+    }
 
-    for (let z = targetZoom; z >= this.minZoom; z--) {
-      const { tileX, tileY, px, py } = lngLatToTilePixel(lng, lat, z, 256);
-      const png = await this.getDecodedTile(z, tileX, tileY);
-      if (!png) continue;
-
-      const ele = sampleBilinearTerrarium(png, px, py);
-      // Odfiltrowanie pustych pikseli nodata (np. -32768 m)
-      if (Number.isFinite(ele) && ele > -500 && ele < 9000) {
+    if (this.hgtService?.hasFiles()) {
+      const ele = await this.hgtService.getElevation(lat, lng);
+      if (ele !== null && Number.isFinite(ele) && ele > -500 && ele < 9000) {
         return Number(ele.toFixed(1));
       }
     }
@@ -223,7 +257,7 @@ export class LocalDemService {
 
   /** Próbkowanie całej tablicy punktów [lng, lat] (np. geometrii trasy) */
   async sampleBatch(coords: Array<[number, number]>): Promise<Array<number | null>> {
-    if (!this.archive) return coords.map(() => null);
+    if (!this.hasDem()) return coords.map(() => null);
     const results: Array<number | null> = new Array(coords.length);
     for (let i = 0; i < coords.length; i++) {
       results[i] = await this.sampleElevation(coords[i][0], coords[i][1]);

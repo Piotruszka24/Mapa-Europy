@@ -28,3 +28,5 @@ server/data/fonts/
 server/data/packs/
 server/tools/*.exe
 
+
+*.tsbuildinfo

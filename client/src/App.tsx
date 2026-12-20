@@ -10,6 +10,7 @@ import { fetchServerStatus } from './services/serverApi';
 import { calculateRoute } from './services/brouterApi';
 import { reverseGeocode } from './services/geocodeApi';
 import { analyzeRoute } from './services/routeAnalysis';
+import { getOfflinePack, type OfflinePackMeta } from './services/offlinePackStore';
 import type {
   LayerVisibility,
   MapSourceMode,
@@ -18,6 +19,8 @@ import type {
 } from './types/map';
 import type { RouteData, RoutingProfile, Waypoint } from './types/route';
 import type { AnalyzedRoutePoint, RouteColorMode } from './types/analysis';
+
+const ACTIVE_OFFLINE_PACK_KEY = 'euromap:activeOfflinePackId';
 
 function createWaypointId(): string {
   return `wp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -49,25 +52,72 @@ export default function App() {
   const [isRouting, setIsRouting] = useState(false);
   const [routingError, setRoutingError] = useState<string | null>(null);
   const [fitBoundsTrigger, setFitBoundsTrigger] = useState(0);
+
   const [isSelectingBbox, setIsSelectingBbox] = useState(false);
+  const [selectedBbox, setSelectedBbox] = useState<[number, number, number, number] | null>(null);
   const [isOfflinePacksOpen, setIsOfflinePacksOpen] = useState(false);
-const [selectedBbox, setSelectedBbox] = useState<[number, number, number, number] | null>(null);
+  const [activeOfflinePack, setActiveOfflinePack] = useState<OfflinePackMeta | null>(null);
 
-const handleStartSelectBbox = () => {
-  setSelectedBbox(null);
-  setIsSelectingBbox(true);
-};
+  // Przywrócenie ostatnio wybranej paczki offline z localStorage
+  useEffect(() => {
+    const savedId = localStorage.getItem(ACTIVE_OFFLINE_PACK_KEY);
+    if (!savedId) return;
 
-const handleCancelSelectBbox = () => {
-  setIsSelectingBbox(false);
-  setSelectedBbox(null);
-};
+    void getOfflinePack(savedId)
+      .then((pack) => {
+        if (pack) {
+          setActiveOfflinePack(pack);
+        } else {
+          localStorage.removeItem(ACTIVE_OFFLINE_PACK_KEY);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
-const handleSelectBbox = (bbox: [number, number, number, number]) => {
-  setSelectedBbox(bbox);
-  setIsSelectingBbox(false);
-};
+  const handleStartSelectBbox = () => {
+    setSelectedBbox(null);
+    setIsSelectingBbox(true);
+  };
 
+  const handleCancelSelectBbox = () => {
+    setIsSelectingBbox(false);
+    setSelectedBbox(null);
+  };
+
+  const handleSelectBbox = (bbox: [number, number, number, number]) => {
+    setSelectedBbox(bbox);
+    setIsSelectingBbox(false);
+  };
+
+  const handleSelectOfflinePack = useCallback(async (packId: string) => {
+    const pack = await getOfflinePack(packId);
+    if (!pack) return;
+    setActiveOfflinePack(pack);
+    localStorage.setItem(ACTIVE_OFFLINE_PACK_KEY, pack.id);
+    setSourceMode('offline');
+    setIsOfflinePacksOpen(false);
+  }, []);
+
+  const handleOfflinePacksChanged = useCallback(async () => {
+    if (!activeOfflinePack) return;
+    const stillExists = await getOfflinePack(activeOfflinePack.id);
+    if (!stillExists) {
+      setActiveOfflinePack(null);
+      localStorage.removeItem(ACTIVE_OFFLINE_PACK_KEY);
+      setSourceMode((prev) => (prev === 'offline' ? 'online' : prev));
+    }
+  }, [activeOfflinePack]);
+
+  const handleSourceModeChange = useCallback(
+    (nextMode: MapSourceMode) => {
+      if (nextMode === 'offline' && !activeOfflinePack) {
+        setIsOfflinePacksOpen(true);
+        return;
+      }
+      setSourceMode(nextMode);
+    },
+    [activeOfflinePack]
+  );
 
   const analysis = useMemo(() => (route ? analyzeRoute(route) : null), [route]);
 
@@ -198,6 +248,7 @@ const handleSelectBbox = (bbox: [number, number, number, number]) => {
         sourceMode={sourceMode}
         detailMode={detailMode}
         serverStatus={serverStatus}
+        activeOfflinePack={activeOfflinePack}
         layers={layers}
         isPlanningMode={isPlanningMode}
         waypoints={waypoints}
@@ -213,10 +264,9 @@ const handleSelectBbox = (bbox: [number, number, number, number]) => {
         onHoverPointIndexChange={setHoveredPointIndex}
         onMapCoordinatesChange={setCoords}
         onDetailZoomAvailableChange={setIsDetailZoomAvailable}
-	isSelectingBbox={isSelectingBbox}
-	selectedBbox={selectedBbox}
-	onSelectBbox={handleSelectBbox}
-
+        isSelectingBbox={isSelectingBbox}
+        selectedBbox={selectedBbox}
+        onSelectBbox={handleSelectBbox}
       />
 
       {/* Pływający przełącznik widoku pojawiający się po przybliżeniu >= z11 */}
@@ -263,7 +313,8 @@ const handleSelectBbox = (bbox: [number, number, number, number]) => {
 
       <ControlPanel
         sourceMode={sourceMode}
-        onSourceModeChange={setSourceMode}
+        onSourceModeChange={handleSourceModeChange}
+        activeOfflinePack={activeOfflinePack}
         layers={layers}
         onToggleLayer={handleToggleLayer}
         serverStatus={serverStatus}
@@ -272,7 +323,7 @@ const handleSelectBbox = (bbox: [number, number, number, number]) => {
         onRefreshServer={checkServer}
         coords={coords}
         isSelectingBbox={isSelectingBbox}
-	      onStartSelectBbox={handleStartSelectBbox}
+        onStartSelectBbox={handleStartSelectBbox}
         onCancelSelectBbox={handleCancelSelectBbox}
         onOpenOfflinePacks={() => setIsOfflinePacksOpen(true)}
       />
@@ -296,32 +347,35 @@ const handleSelectBbox = (bbox: [number, number, number, number]) => {
         onFitRoute={() => setFitBoundsTrigger((n) => n + 1)}
       />
 
-	{isSelectingBbox && (
-  <div className="absolute top-16 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 px-4 py-2 rounded-full bg-slate-900/95 border border-emerald-500/60 text-slate-100 text-xs font-medium shadow-xl">
-    <span>Przeciągnij lewym przyciskiem myszy po mapie, aby zaznaczyć region</span>
-    <button
-      type="button"
-      onClick={handleCancelSelectBbox}
-      className="px-2 py-0.5 rounded-full bg-slate-800 hover:bg-slate-700 text-amber-300 transition"
-    >
-      Anuluj
-    </button>
-  </div>
-)}
+      {isSelectingBbox && (
+        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 px-4 py-2 rounded-full bg-slate-900/95 border border-emerald-500/60 text-slate-100 text-xs font-medium shadow-xl">
+          <span>Przeciągnij lewym przyciskiem myszy po mapie, aby zaznaczyć region</span>
+          <button
+            type="button"
+            onClick={handleCancelSelectBbox}
+            className="px-2 py-0.5 rounded-full bg-slate-800 hover:bg-slate-700 text-amber-300 transition"
+          >
+            Anuluj
+          </button>
+        </div>
+      )}
 
-{selectedBbox && !isSelectingBbox && (
-  <ExportPackModal
-    bbox={selectedBbox}
-    onClose={handleCancelSelectBbox}
-    onRedraw={handleStartSelectBbox}
-  />
-)}
+      {selectedBbox && !isSelectingBbox && (
+        <ExportPackModal
+          bbox={selectedBbox}
+          onClose={handleCancelSelectBbox}
+          onRedraw={handleStartSelectBbox}
+        />
+      )}
 
-{isOfflinePacksOpen && (
-  <OfflinePacksModal onClose={() => setIsOfflinePacksOpen(false)} />
-)}
-
-
+      {isOfflinePacksOpen && (
+        <OfflinePacksModal
+          activePackId={activeOfflinePack?.id ?? null}
+          onClose={() => setIsOfflinePacksOpen(false)}
+          onSelectPack={(packId) => void handleSelectOfflinePack(packId)}
+          onPacksChanged={() => void handleOfflinePacksChanged()}
+        />
+      )}
     </main>
   );
 }

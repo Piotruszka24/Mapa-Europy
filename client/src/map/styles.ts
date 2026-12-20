@@ -1,6 +1,8 @@
 import type { StyleSpecification } from 'maplibre-gl';
 import { getServerBaseUrl } from '../services/serverApi';
+import type { OfflinePackMeta } from '../services/offlinePackStore';
 import type { MapSourceMode, ServerStatus } from '../types/map';
+import { getOfflinePMTilesUrl, getOfflineResourceUrl } from './offlineProtocol';
 
 // Szybki podkład wektorowy całej Europy (OpenFreeMap)
 export const ONLINE_BASEMAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
@@ -72,7 +74,8 @@ export const OVERLAY_IDS = {
 
 export function getActiveDemConfig(
   serverStatus: ServerStatus | null,
-  sourceMode: MapSourceMode = 'online'
+  sourceMode: MapSourceMode = 'online',
+  activeOfflinePack: OfflinePackMeta | null = null
 ): {
   tileUrl: string;
   minzoom?: number;
@@ -80,6 +83,20 @@ export function getActiveDemConfig(
   bounds?: [number, number, number, number];
   isLocal: boolean;
 } {
+  if (sourceMode === 'offline' && activeOfflinePack?.manifest.layers.demTiles) {
+    const dem = activeOfflinePack.manifest.layers.demTiles;
+    return {
+      tileUrl: getOfflineResourceUrl(
+        activeOfflinePack.id,
+        dem.pathTemplate || 'tiles/dem/{z}/{x}/{y}.png'
+      ),
+      minzoom: dem.minZoom,
+      maxzoom: dem.maxZoom,
+      bounds: activeOfflinePack.manifest.bbox,
+      isLocal: true,
+    };
+  }
+
   if (sourceMode === 'pc-local') {
     const baseUrl = getServerBaseUrl();
 
@@ -367,4 +384,34 @@ export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
       },
     ],
   };
+}
+
+/**
+ * Styl alpejski dla zaimportowanej paczki .mapack (IndexedDB).
+ * Korzysta z identycznego wyglądu jak buildLocalPcStyle oraz czcionek z cache PWA.
+ */
+export function buildOfflinePackStyle(
+  packId: string,
+  hasBasemap: boolean
+): StyleSpecification {
+  const origin = window.location.origin;
+  const base = structuredClone(buildLocalPcStyle('__offline__.pmtiles'));
+
+  base.name = 'EuroMap Alpine Topo (Offline)';
+  base.glyphs = `${origin}/fonts/{fontstack}/{range}.pbf`;
+
+  if (hasBasemap) {
+    base.sources = {
+      protomaps: {
+        type: 'vector',
+        url: getOfflinePMTilesUrl(packId),
+        attribution: '© OpenStreetMap contributors (Offline .mapack)',
+      },
+    };
+  } else {
+    base.sources = {};
+    base.layers = base.layers.filter((layer) => layer.id === 'background');
+  }
+
+  return base;
 }

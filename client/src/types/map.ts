@@ -1,4 +1,4 @@
-export type MapSourceMode = 'online' | 'pc-local';
+export type MapSourceMode = 'online' | 'pc-local' | 'offline';
 
 export type ZoomDetailMode = 'vector' | 'outdoor-hd';
 

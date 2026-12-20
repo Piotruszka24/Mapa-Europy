@@ -13,10 +13,12 @@ import {
   Smartphone,
 } from 'lucide-react';
 import type { LayerVisibility, MapSourceMode, ServerStatus } from '../types/map';
+import type { OfflinePackMeta } from '../services/offlinePackStore';
 
 interface ControlPanelProps {
   sourceMode: MapSourceMode;
   onSourceModeChange: (mode: MapSourceMode) => void;
+  activeOfflinePack: OfflinePackMeta | null;
   layers: LayerVisibility;
   onToggleLayer: (layer: keyof LayerVisibility) => void;
   serverStatus: ServerStatus | null;
@@ -33,6 +35,7 @@ interface ControlPanelProps {
 export function ControlPanel({
   sourceMode,
   onSourceModeChange,
+  activeOfflinePack,
   layers,
   onToggleLayer,
   serverStatus,
@@ -52,8 +55,14 @@ export function ControlPanel({
   const hasTopoHd = Boolean(
     serverStatus?.hasLocalTopoTerrain && serverStatus?.hasLocalVectorTrails
   );
+  const hasOfflineVectorTrails = Boolean(
+    activeOfflinePack?.manifest.layers.geojson.some((entry) =>
+      entry.endsWith('topo-trails.geojson')
+    )
+  );
   const usingVectorTrails = Boolean(
-    serverStatus?.hasLocalVectorTrails && sourceMode === 'pc-local'
+    (serverStatus?.hasLocalVectorTrails && sourceMode === 'pc-local') ||
+      (sourceMode === 'offline' && hasOfflineVectorTrails)
   );
   const hgtCount = serverStatus?.hgtInfo?.fileCount ?? 0;
 
@@ -184,11 +193,11 @@ export function ControlPanel({
               <Layers className="w-3.5 h-3.5" />
               Źródło podkładu
             </label>
-            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-950 border border-slate-800">
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-950 border border-slate-800">
               <button
                 type="button"
                 onClick={() => onSourceModeChange('online')}
-                className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-medium transition ${
+                className={`flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-lg text-[11px] font-medium leading-tight transition ${
                   sourceMode === 'online'
                     ? 'bg-emerald-600 text-white shadow'
                     : 'text-slate-400 hover:text-slate-200'
@@ -206,7 +215,7 @@ export function ControlPanel({
                     ? 'Użyj lokalnego pliku PMTiles z dysku PC (styl alpejski HD)'
                     : 'Pobierz mapę komendą: npm run data:tatry -w server'
                 }
-                className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-medium transition ${
+                className={`flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-lg text-[11px] font-medium leading-tight transition ${
                   sourceMode === 'pc-local'
                     ? 'bg-emerald-600 text-white shadow'
                     : canUseLocalPc
@@ -217,7 +226,37 @@ export function ControlPanel({
                 <Server className="w-3.5 h-3.5" />
                 Lokalny PC
               </button>
+              <button
+                type="button"
+                onClick={() => onSourceModeChange('offline')}
+                title={
+                  activeOfflinePack
+                    ? `Użyj paczki offline: ${activeOfflinePack.manifest.name}`
+                    : 'Wybierz lub zaimportuj paczkę .mapack'
+                }
+                className={`flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-lg text-[11px] font-medium leading-tight transition ${
+                  sourceMode === 'offline'
+                    ? 'bg-emerald-600 text-white shadow'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Smartphone className="w-3.5 h-3.5" />
+                Offline (Tel.)
+              </button>
             </div>
+
+            {sourceMode === 'offline' && activeOfflinePack && (
+              <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-200">
+                <span className="truncate">Aktywna: {activeOfflinePack.manifest.name}</span>
+                <button
+                  type="button"
+                  onClick={onOpenOfflinePacks}
+                  className="text-emerald-300 underline underline-offset-2 shrink-0 hover:text-emerald-100"
+                >
+                  Zmień
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Warstwy topograficzne */}
@@ -280,35 +319,32 @@ export function ControlPanel({
             </button>
           </div>
 
+          {/* Magazyn paczek offline */}
+          <button
+            type="button"
+            onClick={onOpenOfflinePacks}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 text-xs font-medium transition"
+          >
+            <HardDrive className="w-4 h-4" />
+            Paczki offline
+          </button>
+
+          {/* Eksport regionu na telefon (.mapack) */}
+          <button
+            type="button"
+            disabled={!serverStatus}
+            onClick={isSelectingBbox ? onCancelSelectBbox : onStartSelectBbox}
+            className={`w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl border text-xs font-medium transition disabled:opacity-40 disabled:cursor-not-allowed ${
+              isSelectingBbox
+                ? 'bg-amber-500/20 border-amber-500/60 text-amber-200 hover:bg-amber-500/30'
+                : 'bg-sky-500/15 border-sky-500/40 text-sky-200 hover:bg-sky-500/25'
+            }`}
+          >
+            <Smartphone className="w-4 h-4" />
+            {isSelectingBbox ? 'Anuluj zaznaczanie obszaru' : 'Eksportuj na telefon (.mapack)'}
+          </button>
+
           {/* Współrzędne środka mapy */}
-            {/* Magazyn paczek offline */}
-<button
-  type="button"
-  onClick={onOpenOfflinePacks}
-  className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 text-xs font-medium transition"
->
-  <HardDrive className="w-4 h-4" />
-  Paczki offline
-</button>
-
-
-	{/* Eksport regionu na telefon (.mapack) */}
-<button
-  type="button"
-  disabled={!serverStatus}
-  onClick={isSelectingBbox ? onCancelSelectBbox : onStartSelectBbox}
-  className={`w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl border text-xs font-medium transition disabled:opacity-40 disabled:cursor-not-allowed ${
-    isSelectingBbox
-      ? 'bg-amber-500/20 border-amber-500/60 text-amber-200 hover:bg-amber-500/30'
-      : 'bg-sky-500/15 border-sky-500/40 text-sky-200 hover:bg-sky-500/25'
-  }`}
->
-  <Smartphone className="w-4 h-4" />
-  {isSelectingBbox ? 'Anuluj zaznaczanie obszaru' : 'Eksportuj na telefon (.mapack)'}
-</button>
-
-
-
           <div className="pt-2 border-t border-slate-800 flex items-center justify-between text-[11px] font-mono text-slate-400">
             <span>
               {coords.lat.toFixed(4)}°N, {coords.lng.toFixed(4)}°E

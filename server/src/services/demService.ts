@@ -118,6 +118,11 @@ export class LocalDemService {
     this.hgtService = hgtService;
   }
 
+    getHgtService(): HgtService | null {
+    return this.hgtService;
+  }
+
+
   /** Ładuje (lub przeładowuje po zmianie) szczyty i przełęcze z topo-pois.geojson */
   private async reloadPois(): Promise<void> {
     const poisPath = path.join(this.dataDir, 'topo-pois.geojson');

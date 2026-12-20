@@ -1,0 +1,367 @@
+import JSZip from 'jszip';
+import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+
+export type Bbox = [number, number, number, number]; // [west, south, east, north]
+
+export interface TileLayerSummary {
+  count: number;
+  minZoom: number;
+  maxZoom: number;
+  pathTemplate: string;
+}
+
+export interface PackManifest {
+  version: 1;
+  name: string;
+  fileName: string;
+  createdAt: string;
+  bbox: Bbox;
+  minZoom: number;
+  maxZoom: number;
+  layers: {
+    basemap: string | null;
+    geojson: string[];
+    demTiles: TileLayerSummary | null;
+    hillshadeTiles: TileLayerSummary | null;
+  };
+  warnings: string[];
+}
+
+export interface OfflinePackMeta {
+  id: string;
+  manifest: PackManifest;
+  sizeBytes: number;
+  fileCount: number;
+  importedAt: string;
+}
+
+export interface ImportPackProgress {
+  phase: 'reading' | 'saving' | 'done';
+  processed: number;
+  total: number;
+  percent: number;
+  currentFile?: string;
+}
+
+interface OfflinePackFileRecord {
+  key: string;
+  packId: string;
+  entryPath: string;
+  blob: Blob;
+}
+
+interface EuroMapOfflineDB extends DBSchema {
+  packs: {
+    key: string;
+    value: OfflinePackMeta;
+  };
+  files: {
+    key: string;
+    value: OfflinePackFileRecord;
+    indexes: {
+      'by-pack': string;
+    };
+  };
+}
+
+const DB_NAME = 'euromap-offline-packs';
+const DB_VERSION = 1;
+const BATCH_SIZE = 40;
+const BATCH_MAX_BYTES = 8 * 1024 * 1024; // 8 MB
+
+let dbPromise: Promise<IDBPDatabase<EuroMapOfflineDB>> | null = null;
+
+function getDb(): Promise<IDBPDatabase<EuroMapOfflineDB>> {
+  if (typeof indexedDB === 'undefined') {
+    return Promise.reject(new Error('Ta przeglądarka nie obsługuje pamięci IndexedDB.'));
+  }
+
+  if (!dbPromise) {
+    dbPromise = openDB<EuroMapOfflineDB>(DB_NAME, DB_VERSION, {
+      upgrade(db) {
+        if (!db.objectStoreNames.contains('packs')) {
+          db.createObjectStore('packs', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('files')) {
+          const fileStore = db.createObjectStore('files', { keyPath: 'key' });
+          fileStore.createIndex('by-pack', 'packId');
+        }
+      },
+    });
+  }
+
+  return dbPromise;
+}
+
+function normalizeEntryPath(rawPath: string): string {
+  return rawPath
+    .replace(/\\/g, '/')
+    .replace(/^\.?\//, '')
+    .replace(/^\/+/, '');
+}
+
+function isIgnoredEntry(entryPath: string): boolean {
+  if (!entryPath || entryPath.startsWith('__MACOSX/')) return true;
+  const baseName = entryPath.split('/').pop() ?? '';
+  return baseName === '.DS_Store' || baseName === 'Thumbs.db';
+}
+
+function makeFileKey(packId: string, entryPath: string): string {
+  return `${packId}::${normalizeEntryPath(entryPath)}`;
+}
+
+function guessMimeType(entryPath: string): string {
+  const lower = entryPath.toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.json') || lower.endsWith('.geojson')) return 'application/json';
+  if (lower.endsWith('.pbf')) return 'application/x-protobuf';
+  return 'application/octet-stream';
+}
+
+function slugifyId(raw: string): string {
+  const cleaned = raw
+    .replace(/\.mapack$/i, '')
+    .replace(/ł/g, 'l')
+    .replace(/Ł/g, 'L')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+
+  return cleaned || 'pack';
+}
+
+function createPackId(manifest: PackManifest): string {
+  const slug = slugifyId(manifest.fileName || manifest.name);
+  const stamp = Date.now().toString(36);
+  const rand = Math.random().toString(36).slice(2, 6);
+  return `${slug}-${stamp}-${rand}`;
+}
+
+function isTileLayerSummary(value: unknown): value is TileLayerSummary {
+  if (!value || typeof value !== 'object') return false;
+  const rec = value as Record<string, unknown>;
+  return (
+    typeof rec.count === 'number' &&
+    typeof rec.minZoom === 'number' &&
+    typeof rec.maxZoom === 'number' &&
+    typeof rec.pathTemplate === 'string'
+  );
+}
+
+function parseManifest(rawText: string): PackManifest {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new Error('Plik manifest.json wewnątrz paczki jest uszkodzony.');
+  }
+
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('Nieprawidłowa struktura pliku manifest.json.');
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  if (obj.version !== 1) {
+    throw new Error(`Nieobsługiwana wersja paczki: ${String(obj.version ?? 'brak')}.`);
+  }
+
+  const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+  const fileName = typeof obj.fileName === 'string' ? obj.fileName.trim() : '';
+  if (!name || !fileName) {
+    throw new Error('Brak wymaganych pól name lub fileName w manifest.json.');
+  }
+
+  const bbox = obj.bbox;
+  if (
+    !Array.isArray(bbox) ||
+    bbox.length !== 4 ||
+    bbox.some((v) => typeof v !== 'number' || !Number.isFinite(v))
+  ) {
+    throw new Error('Nieprawidłowy zakres bbox w manifest.json.');
+  }
+
+  const layers = obj.layers as Record<string, unknown> | undefined;
+  if (!layers || typeof layers !== 'object') {
+    throw new Error('Brak sekcji layers w manifest.json.');
+  }
+
+  return {
+    version: 1,
+    name,
+    fileName,
+    createdAt: typeof obj.createdAt === 'string' ? obj.createdAt : new Date().toISOString(),
+    bbox: [bbox[0], bbox[1], bbox[2], bbox[3]],
+    minZoom: typeof obj.minZoom === 'number' ? obj.minZoom : 8,
+    maxZoom: typeof obj.maxZoom === 'number' ? obj.maxZoom : 14,
+    layers: {
+      basemap: typeof layers.basemap === 'string' ? layers.basemap : null,
+      geojson: Array.isArray(layers.geojson)
+        ? layers.geojson.filter((item): item is string => typeof item === 'string')
+        : [],
+      demTiles: isTileLayerSummary(layers.demTiles) ? layers.demTiles : null,
+      hillshadeTiles: isTileLayerSummary(layers.hillshadeTiles) ? layers.hillshadeTiles : null,
+    },
+    warnings: Array.isArray(obj.warnings)
+      ? obj.warnings.filter((item): item is string => typeof item === 'string')
+      : [],
+  };
+}
+
+async function removePackRecords(id: string): Promise<void> {
+  const db = await getDb();
+  const tx = db.transaction(['packs', 'files'], 'readwrite');
+  const fileStore = tx.objectStore('files');
+  const keys = await fileStore.index('by-pack').getAllKeys(id);
+  await Promise.all(keys.map((key) => fileStore.delete(key)));
+  await tx.objectStore('packs').delete(id);
+  await tx.done;
+}
+
+export async function importPackFile(
+  file: File,
+  onProgress?: (progress: ImportPackProgress) => void
+): Promise<OfflinePackMeta> {
+  onProgress?.({
+    phase: 'reading',
+    processed: 0,
+    total: 1,
+    percent: 5,
+    currentFile: file.name,
+  });
+
+  let zip: JSZip;
+  try {
+    zip = await JSZip.loadAsync(file);
+  } catch {
+    throw new Error(
+      'Nie udało się otworzyć archiwum. Wybierz poprawny plik .mapack lub .mapack.zip.'
+    );
+  }
+
+  const manifestEntry = zip.file('manifest.json');
+  if (!manifestEntry) {
+    throw new Error('Brak pliku manifest.json — to nie jest poprawna paczka EuroMap.');
+  }
+
+  const manifestText = await manifestEntry.async('text');
+  const manifest = parseManifest(manifestText);
+
+  const fileEntries = Object.entries(zip.files).filter(([rawPath, entry]) => {
+    if (entry.dir) return false;
+    return !isIgnoredEntry(normalizeEntryPath(rawPath));
+  });
+
+  const db = await getDb();
+  const id = createPackId(manifest);
+  const total = fileEntries.length;
+
+  const flushBatch = async (batch: OfflinePackFileRecord[]) => {
+    if (batch.length === 0) return;
+    const tx = db.transaction('files', 'readwrite');
+    const store = tx.objectStore('files');
+    await Promise.all(batch.map((record) => store.put(record)));
+    await tx.done;
+  };
+
+  try {
+    let pending: OfflinePackFileRecord[] = [];
+    let pendingBytes = 0;
+    let processed = 0;
+
+    onProgress?.({
+      phase: 'saving',
+      processed: 0,
+      total,
+      percent: 10,
+    });
+
+    for (const [rawPath, zipEntry] of fileEntries) {
+      const entryPath = normalizeEntryPath(rawPath);
+      const rawBlob = await zipEntry.async('blob');
+      const mimeType = guessMimeType(entryPath);
+      const blob = rawBlob.type === mimeType ? rawBlob : new Blob([rawBlob], { type: mimeType });
+
+      pending.push({
+        key: makeFileKey(id, entryPath),
+        packId: id,
+        entryPath,
+        blob,
+      });
+      pendingBytes += blob.size;
+      processed++;
+
+      if (pending.length >= BATCH_SIZE || pendingBytes >= BATCH_MAX_BYTES) {
+        await flushBatch(pending);
+        pending = [];
+        pendingBytes = 0;
+      }
+
+      if (processed === total || processed % 10 === 0 || blob.size >= 512 * 1024) {
+        const percent = Math.min(95, 10 + Math.round((processed / Math.max(1, total)) * 85));
+        onProgress?.({
+          phase: 'saving',
+          processed,
+          total,
+          percent,
+          currentFile: entryPath,
+        });
+      }
+    }
+
+    await flushBatch(pending);
+
+    const meta: OfflinePackMeta = {
+      id,
+      manifest,
+      sizeBytes: file.size,
+      fileCount: processed,
+      importedAt: new Date().toISOString(),
+    };
+
+    await db.put('packs', meta);
+
+    onProgress?.({
+      phase: 'done',
+      processed: total,
+      total,
+      percent: 100,
+    });
+
+    return meta;
+  } catch (err) {
+    await removePackRecords(id).catch(() => {});
+
+    if (err instanceof DOMException && err.name === 'QuotaExceededError') {
+      throw new Error('Brak wolnego miejsca w pamięci przeglądarki na zapisanie tej paczki.');
+    }
+
+    throw err;
+  }
+}
+
+export async function listOfflinePacks(): Promise<OfflinePackMeta[]> {
+  const db = await getDb();
+  const packs = await db.getAll('packs');
+  packs.sort((a, b) => b.importedAt.localeCompare(a.importedAt));
+  return packs;
+}
+
+export async function getOfflinePack(id: string): Promise<OfflinePackMeta | null> {
+  const db = await getDb();
+  return (await db.get('packs', id)) ?? null;
+}
+
+export async function getOfflinePackBlob(id: string, entryPath: string): Promise<Blob | null> {
+  const db = await getDb();
+  const record = await db.get('files', makeFileKey(id, entryPath));
+  return record?.blob ?? null;
+}
+
+export async function deleteOfflinePack(id: string): Promise<void> {
+  await removePackRecords(id);
+}

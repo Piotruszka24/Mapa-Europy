@@ -10,6 +10,7 @@ import {
   ChevronDown,
   HardDrive,
   Waves,
+  Smartphone,
 } from 'lucide-react';
 import type { LayerVisibility, MapSourceMode, ServerStatus } from '../types/map';
 
@@ -23,6 +24,10 @@ interface ControlPanelProps {
   isCheckingServer: boolean;
   onRefreshServer: () => void;
   coords: { lng: number; lat: number; zoom: number };
+  isSelectingBbox: boolean;
+  onStartSelectBbox: () => void;
+  onCancelSelectBbox: () => void;
+  onOpenOfflinePacks: () => void;
 }
 
 export function ControlPanel({
@@ -35,6 +40,10 @@ export function ControlPanel({
   isCheckingServer,
   onRefreshServer,
   coords,
+  isSelectingBbox,
+  onStartSelectBbox,
+  onCancelSelectBbox,
+  onOpenOfflinePacks,
 }: ControlPanelProps) {
   const [expanded, setExpanded] = useState(true);
 
@@ -272,6 +281,34 @@ export function ControlPanel({
           </div>
 
           {/* Współrzędne środka mapy */}
+            {/* Magazyn paczek offline */}
+<button
+  type="button"
+  onClick={onOpenOfflinePacks}
+  className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 text-xs font-medium transition"
+>
+  <HardDrive className="w-4 h-4" />
+  Paczki offline
+</button>
+
+
+	{/* Eksport regionu na telefon (.mapack) */}
+<button
+  type="button"
+  disabled={!serverStatus}
+  onClick={isSelectingBbox ? onCancelSelectBbox : onStartSelectBbox}
+  className={`w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl border text-xs font-medium transition disabled:opacity-40 disabled:cursor-not-allowed ${
+    isSelectingBbox
+      ? 'bg-amber-500/20 border-amber-500/60 text-amber-200 hover:bg-amber-500/30'
+      : 'bg-sky-500/15 border-sky-500/40 text-sky-200 hover:bg-sky-500/25'
+  }`}
+>
+  <Smartphone className="w-4 h-4" />
+  {isSelectingBbox ? 'Anuluj zaznaczanie obszaru' : 'Eksportuj na telefon (.mapack)'}
+</button>
+
+
+
           <div className="pt-2 border-t border-slate-800 flex items-center justify-between text-[11px] font-mono text-slate-400">
             <span>
               {coords.lat.toFixed(4)}°N, {coords.lng.toFixed(4)}°E

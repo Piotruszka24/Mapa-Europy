@@ -28,6 +28,23 @@ export default defineConfig({
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,woff2}'],
         navigateFallback: 'index.html',
+        maximumFileSizeToCacheInBytes: 5 * 1024 * 1024, // 5 MiB
+        runtimeCaching: [
+      {
+       urlPattern: /\/fonts\/.+\.pbf(\?.*)?$/i,
+       handler: 'CacheFirst',
+        options: {
+        cacheName: 'euromap-fonts-v1',
+        expiration: {
+          maxEntries: 500,
+          maxAgeSeconds: 60 * 60 * 24 * 365,
+        },
+        cacheableResponse: {
+          statuses: [0, 200],
+        },
+      },
+    },
+  ],
       },
       devOptions: {
         enabled: false,
@@ -50,6 +67,7 @@ export default defineConfig({
         target: 'http://localhost:3001',
         changeOrigin: true,
       },
+      '/fonts': 'http://localhost:3001',
     },
   },
 });

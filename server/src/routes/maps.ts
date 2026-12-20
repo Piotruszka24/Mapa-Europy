@@ -17,6 +17,8 @@ export interface MapFileInfo {
 
 const SAFE_FILENAME_REGEX = /^[a-zA-Z0-9._-]+\.pmtiles$/;
 const TILE_Y_PNG_REGEX = /^(\d+)\.png$/;
+const SAFE_FONTSTACK_REGEX = /^[a-zA-Z0-9 _-]+$/;
+const SAFE_FONT_RANGE_REGEX = /^\d+-\d+\.pbf$/;
 
 function detectRole(filename: string): MapFileInfo['role'] {
   const lower = filename.toLowerCase();
@@ -213,6 +215,47 @@ export async function registerMapRoutes(
         .send(buf);
     }
   );
+
+  // 3b. Lokalne czcionki wektorowe (glyphs .pbf) dla trybu 100% offline
+  app.get(
+    '/fonts/:fontstack/:range',
+    async (
+      req: FastifyRequest<{ Params: { fontstack: string; range: string } }>,
+      reply: FastifyReply
+    ) => {
+      const { fontstack, range } = req.params;
+      if (!SAFE_FONT_RANGE_REGEX.test(range)) {
+        return reply.code(400).send({ error: 'Nieprawidłowy zakres czcionki' });
+      }
+
+      const fontsDir = path.resolve(dataDir, 'fonts');
+      const candidates = fontstack
+        .split(',')
+        .map((name) => name.trim())
+        .filter(Boolean);
+
+      for (const candidate of candidates) {
+        if (!SAFE_FONTSTACK_REGEX.test(candidate)) continue;
+        const filePath = path.resolve(fontsDir, candidate, range);
+        if (!filePath.startsWith(`${fontsDir}${path.sep}`)) continue;
+
+        try {
+          const buf = await fsp.readFile(filePath);
+          return reply
+            .code(200)
+            .header('Content-Type', 'application/x-protobuf')
+            .header('Cache-Control', 'public, max-age=604800')
+            .send(buf);
+        } catch {
+          // Próbujemy kolejną czcionkę z listy, jeśli podano fallback
+        }
+      }
+
+      return reply.code(404).send();
+    }
+  );
+
+
 
   // 4. Lokalne obiekty górskie (szczyty, przełęcze, lodowce, schroniska, stawy)
   app.get('/api/pois', async (_req, reply: FastifyReply) => {

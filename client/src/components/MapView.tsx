@@ -40,6 +40,10 @@ interface MapViewProps {
   onHoverPointIndexChange?: (index: number | null) => void;
   onMapCoordinatesChange?: (coords: { lng: number; lat: number; zoom: number }) => void;
   onDetailZoomAvailableChange?: (available: boolean) => void;
+  isSelectingBbox: boolean;
+  selectedBbox: [number, number, number, number] | null;
+  onSelectBbox: (bbox: [number, number, number, number]) => void;
+
 }
 
 const INITIAL_CENTER: [number, number] = [19.95, 49.25];
@@ -65,6 +69,41 @@ const EMPTY_FEATURE_COLLECTION: GeoJSON.FeatureCollection = {
   type: 'FeatureCollection',
   features: [],
 };
+
+const BBOX_IDS = {
+  source: 'euromap-bbox-source',
+  fillLayer: 'euromap-bbox-fill',
+  lineLayer: 'euromap-bbox-line',
+} as const;
+
+function bboxToFeatureCollection(
+  bbox: [number, number, number, number] | null
+): GeoJSON.FeatureCollection {
+  if (!bbox) return EMPTY_FEATURE_COLLECTION;
+  const [w, s, e, n] = bbox;
+  return {
+    type: 'FeatureCollection',
+    features: [
+      {
+        type: 'Feature',
+        properties: {},
+        geometry: {
+          type: 'Polygon',
+          coordinates: [
+            [
+              [w, s],
+              [e, s],
+              [e, n],
+              [w, n],
+              [w, s],
+            ],
+          ],
+        },
+      },
+    ],
+  };
+}
+
 
 function createMarkerElement(index: number, total: number): HTMLDivElement {
   const isStart = index === 0;
@@ -275,6 +314,10 @@ export function MapView({
   onHoverPointIndexChange,
   onMapCoordinatesChange,
   onDetailZoomAvailableChange,
+  isSelectingBbox,
+  selectedBbox,
+  onSelectBbox,
+
 }: MapViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -296,6 +339,11 @@ export function MapView({
   const detailModeRef = useRef<ZoomDetailMode>(detailMode);
   const serverStatusRef = useRef<ServerStatus | null>(serverStatus);
   const isPlanningModeRef = useRef(isPlanningMode);
+  const isSelectingBboxRef = useRef(isSelectingBbox);
+  const selectedBboxRef = useRef(selectedBbox);
+  const onSelectBboxRef = useRef(onSelectBbox);
+  const bboxStartRef = useRef<maplibregl.LngLat | null>(null);
+  const bboxSuppressClickUntilRef = useRef(0);
   const routeRef = useRef<RouteData | null>(route);
   const analysisRef = useRef<RouteAnalysis | null>(analysis);
   const routeColorModeRef = useRef<RouteColorMode>(routeColorMode);
@@ -311,6 +359,9 @@ export function MapView({
   detailModeRef.current = detailMode;
   serverStatusRef.current = serverStatus;
   isPlanningModeRef.current = isPlanningMode;
+  isSelectingBboxRef.current = isSelectingBbox;
+  selectedBboxRef.current = selectedBbox;
+  onSelectBboxRef.current = onSelectBbox;
   routeRef.current = route;
   analysisRef.current = analysis;
   routeColorModeRef.current = routeColorMode;
@@ -331,7 +382,7 @@ export function MapView({
       currentAnalysis && currentAnalysis.coloredGeojson.features.length > 0
     );
 
-    const routeData: GeoJSON.FeatureCollection = hasColoredSegments
+    const routeData: GeoJSON.GeoJSON = hasColoredSegments
       ? currentAnalysis!.coloredGeojson
       : currentRoute
         ? currentRoute.geojson
@@ -559,6 +610,48 @@ export function MapView({
     }
   }, []);
 
+
+  const ensureBboxLayers = useCallback((map: maplibregl.Map) => {
+  const data = bboxToFeatureCollection(selectedBboxRef.current);
+
+  if (!map.getSource(BBOX_IDS.source)) {
+    map.addSource(BBOX_IDS.source, {
+      type: 'geojson',
+      data,
+    });
+  } else {
+    const src = map.getSource(BBOX_IDS.source) as maplibregl.GeoJSONSource;
+    src.setData(data);
+  }
+
+  if (!map.getLayer(BBOX_IDS.fillLayer)) {
+    map.addLayer({
+      id: BBOX_IDS.fillLayer,
+      type: 'fill',
+      source: BBOX_IDS.source,
+      paint: {
+        'fill-color': '#10b981',
+        'fill-opacity': 0.2,
+      },
+    });
+  }
+
+  if (!map.getLayer(BBOX_IDS.lineLayer)) {
+    map.addLayer({
+      id: BBOX_IDS.lineLayer,
+      type: 'line',
+      source: BBOX_IDS.source,
+      paint: {
+        'line-color': '#059669',
+        'line-width': 2.5,
+        'line-dasharray': [3, 2],
+      },
+    });
+  }
+}, []);
+
+
+
   const ensureTopoPoiLayers = useCallback((map: maplibregl.Map) => {
     const baseUrl = getServerBaseUrl();
     const isLocal = sourceModeRef.current === 'pc-local';
@@ -638,7 +731,7 @@ export function MapView({
           'icon-padding': 3,
           'text-field': [
             'case',
-            ['!=', ['get', 'ele'], null],
+            ['!=', ['to-string', ['get', 'ele']], ''],
             [
               'format',
               ['get', 'name'],
@@ -718,7 +811,7 @@ export function MapView({
           'icon-padding': 3,
           'text-field': [
             'case',
-            ['!=', ['get', 'ele'], null],
+            ['!=', ['to-string', ['get', 'ele']], ''],
             [
               'format',
               ['get', 'name'],
@@ -1268,8 +1361,9 @@ export function MapView({
 
       // 9. Warstwa wyznaczonej trasy ZAWSZE na samym wierzchu
       ensureRouteLayers(map);
+      ensureBboxLayers(map);
     },
-    [ensureRouteLayers, ensureTopoAidLayers, ensureTopoPoiLayers]
+    [ensureRouteLayers, ensureBboxLayers, ensureTopoAidLayers, ensureTopoPoiLayers]
   );
 
   // Inicjalizacja instancji MapLibre
@@ -1296,6 +1390,7 @@ export function MapView({
     map.on('style.load', handleStyleReady);
 
     map.on('click', (e) => {
+      if (isSelectingBboxRef.current || Date.now() < bboxSuppressClickUntilRef.current) return;
       if (!isPlanningModeRef.current) return;
       onAddWaypointRef.current({ lng: e.lngLat.lng, lat: e.lngLat.lat });
     });
@@ -1416,11 +1511,107 @@ export function MapView({
   }, [applyOverlays]);
 
   // Kursor w trybie planowania
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-    map.getCanvas().style.cursor = isPlanningMode ? 'crosshair' : '';
-  }, [isPlanningMode]);
+  // Kursor w trybie planowania lub zaznaczania bbox
+useEffect(() => {
+  const map = mapRef.current;
+  if (!map) return;
+  map.getCanvas().style.cursor = isPlanningMode || isSelectingBbox ? 'crosshair' : '';
+}, [isPlanningMode, isSelectingBbox]);
+
+// Tryb zaznaczania prostokąta (bbox) przeciągnięciem myszy
+useEffect(() => {
+  const map = mapRef.current;
+  if (!map || !isSelectingBbox) return;
+
+  map.dragPan.disable();
+  map.getCanvas().style.cursor = 'crosshair';
+
+  const updatePreview = (bbox: [number, number, number, number] | null) => {
+    if (!map.getSource(BBOX_IDS.source) && map.isStyleLoaded()) {
+      ensureBboxLayers(map);
+    }
+    const src = map.getSource(BBOX_IDS.source) as maplibregl.GeoJSONSource | undefined;
+    if (src) src.setData(bboxToFeatureCollection(bbox));
+  };
+
+  const handleMouseDown = (e: maplibregl.MapMouseEvent) => {
+    if (e.originalEvent.button !== 0) return;
+    e.preventDefault();
+    bboxStartRef.current = e.lngLat;
+    updatePreview([e.lngLat.lng, e.lngLat.lat, e.lngLat.lng, e.lngLat.lat]);
+  };
+
+  const handleMouseMove = (e: maplibregl.MapMouseEvent) => {
+    const start = bboxStartRef.current;
+    if (!start) return;
+    updatePreview([
+      Math.min(start.lng, e.lngLat.lng),
+      Math.min(start.lat, e.lngLat.lat),
+      Math.max(start.lng, e.lngLat.lng),
+      Math.max(start.lat, e.lngLat.lat),
+    ]);
+  };
+
+  const handleMouseUp = (e: maplibregl.MapMouseEvent) => {
+    const start = bboxStartRef.current;
+    if (!start) return;
+    bboxStartRef.current = null;
+
+    const w = Math.min(start.lng, e.lngLat.lng);
+    const s = Math.min(start.lat, e.lngLat.lat);
+    const east = Math.max(start.lng, e.lngLat.lng);
+    const n = Math.max(start.lat, e.lngLat.lat);
+
+    if (east - w < 0.002 || n - s < 0.002) {
+      updatePreview(null);
+      return;
+    }
+
+    const bbox: [number, number, number, number] = [
+      Number(w.toFixed(5)),
+      Number(s.toFixed(5)),
+      Number(east.toFixed(5)),
+      Number(n.toFixed(5)),
+    ];
+    bboxSuppressClickUntilRef.current = Date.now() + 250;
+    updatePreview(bbox);
+    onSelectBboxRef.current(bbox);
+  };
+
+  const handleWindowMouseUp = () => {
+    if (!bboxStartRef.current) return;
+    bboxStartRef.current = null;
+    updatePreview(selectedBboxRef.current);
+  };
+
+  map.on('mousedown', handleMouseDown);
+  map.on('mousemove', handleMouseMove);
+  map.on('mouseup', handleMouseUp);
+  window.addEventListener('mouseup', handleWindowMouseUp);
+
+  return () => {
+    map.off('mousedown', handleMouseDown);
+    map.off('mousemove', handleMouseMove);
+    map.off('mouseup', handleMouseUp);
+    window.removeEventListener('mouseup', handleWindowMouseUp);
+    map.dragPan.enable();
+    bboxStartRef.current = null;
+    map.getCanvas().style.cursor = isPlanningModeRef.current ? 'crosshair' : '';
+  };
+}, [isSelectingBbox, ensureBboxLayers]);
+
+// Synchronizacja zaznaczonego bbox (np. czyszczenie po zamknięciu modala)
+useEffect(() => {
+  const map = mapRef.current;
+  if (!map) return;
+
+  if (map.isStyleLoaded()) {
+    ensureBboxLayers(map);
+  } else {
+    map.once('load', () => ensureBboxLayers(map));
+  }
+}, [selectedBbox, ensureBboxLayers]);
+
 
   // Zmiana źródła podkładu Online <-> Lokalny PC lub pojawienie się nowych plików DEM/hillshade/.hgt
   useEffect(() => {

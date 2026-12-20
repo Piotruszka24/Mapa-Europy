@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Mountain, Map as MapIcon } from 'lucide-react';
 import { MapView } from './components/MapView';
+import { ExportPackModal } from './components/ExportPackModal';
+import { OfflinePacksModal } from './components/OfflinePacksModal';
 import { ControlPanel } from './components/ControlPanel';
 import { RoutePanel } from './components/RoutePanel';
 import { ElevationChart } from './components/ElevationChart';
@@ -47,6 +49,25 @@ export default function App() {
   const [isRouting, setIsRouting] = useState(false);
   const [routingError, setRoutingError] = useState<string | null>(null);
   const [fitBoundsTrigger, setFitBoundsTrigger] = useState(0);
+  const [isSelectingBbox, setIsSelectingBbox] = useState(false);
+  const [isOfflinePacksOpen, setIsOfflinePacksOpen] = useState(false);
+const [selectedBbox, setSelectedBbox] = useState<[number, number, number, number] | null>(null);
+
+const handleStartSelectBbox = () => {
+  setSelectedBbox(null);
+  setIsSelectingBbox(true);
+};
+
+const handleCancelSelectBbox = () => {
+  setIsSelectingBbox(false);
+  setSelectedBbox(null);
+};
+
+const handleSelectBbox = (bbox: [number, number, number, number]) => {
+  setSelectedBbox(bbox);
+  setIsSelectingBbox(false);
+};
+
 
   const analysis = useMemo(() => (route ? analyzeRoute(route) : null), [route]);
 
@@ -192,6 +213,10 @@ export default function App() {
         onHoverPointIndexChange={setHoveredPointIndex}
         onMapCoordinatesChange={setCoords}
         onDetailZoomAvailableChange={setIsDetailZoomAvailable}
+	isSelectingBbox={isSelectingBbox}
+	selectedBbox={selectedBbox}
+	onSelectBbox={handleSelectBbox}
+
       />
 
       {/* Pływający przełącznik widoku pojawiający się po przybliżeniu >= z11 */}
@@ -246,6 +271,10 @@ export default function App() {
         isCheckingServer={isCheckingServer}
         onRefreshServer={checkServer}
         coords={coords}
+        isSelectingBbox={isSelectingBbox}
+	      onStartSelectBbox={handleStartSelectBbox}
+        onCancelSelectBbox={handleCancelSelectBbox}
+        onOpenOfflinePacks={() => setIsOfflinePacksOpen(true)}
       />
 
       <RoutePanel
@@ -266,6 +295,33 @@ export default function App() {
         onClearRoute={handleClearRoute}
         onFitRoute={() => setFitBoundsTrigger((n) => n + 1)}
       />
+
+	{isSelectingBbox && (
+  <div className="absolute top-16 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 px-4 py-2 rounded-full bg-slate-900/95 border border-emerald-500/60 text-slate-100 text-xs font-medium shadow-xl">
+    <span>Przeciągnij lewym przyciskiem myszy po mapie, aby zaznaczyć region</span>
+    <button
+      type="button"
+      onClick={handleCancelSelectBbox}
+      className="px-2 py-0.5 rounded-full bg-slate-800 hover:bg-slate-700 text-amber-300 transition"
+    >
+      Anuluj
+    </button>
+  </div>
+)}
+
+{selectedBbox && !isSelectingBbox && (
+  <ExportPackModal
+    bbox={selectedBbox}
+    onClose={handleCancelSelectBbox}
+    onRedraw={handleStartSelectBbox}
+  />
+)}
+
+{isOfflinePacksOpen && (
+  <OfflinePacksModal onClose={() => setIsOfflinePacksOpen(false)} />
+)}
+
+
     </main>
   );
 }

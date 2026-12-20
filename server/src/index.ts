@@ -4,6 +4,7 @@ import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import { LocalDemService } from './services/demService.js';
 import { registerMapRoutes } from './routes/maps.js';
+import { registerPackRoutes } from './routes/packs.js';
 import { registerElevationRoutes } from './routes/elevation.js';
 import { registerRoutingRoutes } from './routes/routing.js';
 
@@ -32,6 +33,7 @@ async function start() {
   await demService.reload();
 
   await registerMapRoutes(app, DATA_DIR, demService);
+  await registerPackRoutes(app, DATA_DIR, demService);
   await registerElevationRoutes(app, demService);
   await registerRoutingRoutes(app, demService);
 

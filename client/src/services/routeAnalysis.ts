@@ -189,7 +189,13 @@ function extractRouteMetadata(route: RouteData): {
   elevationSource: string | null;
   routingEngine: string | null;
 } {
-  const props = route.geojson?.features?.[0]?.properties as Record<string, unknown> | undefined;
+  const rawGeo = route.geojson as
+  | GeoJSON.Feature<GeoJSON.LineString>
+  | GeoJSON.FeatureCollection
+  | undefined;
+const props = (
+  rawGeo?.type === 'FeatureCollection' ? rawGeo.features?.[0]?.properties : rawGeo?.properties
+) as Record<string, unknown> | undefined;
   const rawTime = props?.['total-time'];
   const parsedTime =
     typeof rawTime === 'string' || typeof rawTime === 'number' ? Number(rawTime) : NaN;

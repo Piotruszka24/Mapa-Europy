@@ -11,15 +11,18 @@
     "data:pois:tatry": "node scripts/fetch-topo-pois.mjs",
     "data:topo:tatry": "node scripts/fetch-topo-features.mjs",
     "data:aids:tatry": "node scripts/fetch-topo-aids.mjs --region=tatry",
+    "data:fonts": "node scripts/download-fonts.mjs",
     "data:europe": "node scripts/download-data.mjs --region=europe"
   },
   "dependencies": {
     "@fastify/cors": "^10.0.1",
+    "archiver": "^7.0.1",
     "fastify": "^5.2.0",
     "pmtiles": "^4.2.1",
     "pngjs": "^7.0.0"
   },
   "devDependencies": {
+    "@types/archiver": "^8.0.0",
     "@types/node": "^22.10.0",
     "@types/pngjs": "^6.0.5",
     "tsx": "^4.19.2",

@@ -122,7 +122,7 @@ export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
   return {
     version: 8,
     name: 'EuroMap Alpine Topo (Local PC)',
-    glyphs: VECTOR_GLYPHS_URL,
+    glyphs: `${baseUrl}/fonts/{fontstack}/{range}.pbf`,
     sources: {
       protomaps: {
         type: 'vector',

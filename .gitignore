@@ -23,4 +23,8 @@ Thumbs.db
 server/lidar-raw/
 server/data/*.mbtiles
 server/data/lidar-cache/
+server/data/fonts/
+
+server/data/packs/
+server/tools/*.exe
 

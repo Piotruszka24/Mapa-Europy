@@ -138,22 +138,24 @@ export function OfflinePacksModal({
         : 'Kończenie importu...';
 
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4">
-      <div className="w-full max-w-lg max-h-[90vh] flex flex-col rounded-2xl bg-slate-900/95 border border-slate-700/80 shadow-2xl text-slate-100 overflow-hidden">
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/40 dark:bg-slate-950/60 backdrop-blur-sm p-2.5 sm:p-4">
+      <div className="w-full max-w-lg max-h-[92dvh] sm:max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700/80 shadow-2xl text-slate-900 dark:text-slate-100 overflow-hidden">
         {/* Nagłówek */}
-        <div className="shrink-0 flex items-center justify-between px-5 py-4 border-b border-slate-800">
+        <div className="shrink-0 flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
           <div className="flex items-center gap-2.5">
-            <HardDrive className="w-5 h-5 text-emerald-400" />
+            <HardDrive className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
             <div>
               <h2 className="text-sm font-semibold">Paczki offline ({packs.length})</h2>
-              <p className="text-[11px] text-slate-400">Mapy zapisane w pamięci tego urządzenia</p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Mapy zapisane w pamięci tego urządzenia
+              </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
             disabled={isImporting}
-            className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-slate-100 transition disabled:opacity-40"
+            className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 transition disabled:opacity-40"
             aria-label="Zamknij"
           >
             <X className="w-4 h-4" />
@@ -163,7 +165,7 @@ export function OfflinePacksModal({
         {/* Przewijana zawartość */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {/* Przycisk importu */}
-          <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-4 space-y-3">
+          <div className="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 p-4 space-y-3">
             <input
               ref={fileInputRef}
               type="file"
@@ -190,22 +192,23 @@ export function OfflinePacksModal({
                 </>
               )}
             </button>
-            <p className="text-[11px] text-center text-slate-400">
-              Obsługiwane są pliki <span className="font-mono text-slate-300">.mapack</span> oraz{' '}
-              <span className="font-mono text-slate-300">.mapack.zip</span> — nie trzeba zmieniać
-              nazwy.
+            <p className="text-[11px] text-center text-slate-500 dark:text-slate-400">
+              Obsługiwane są pliki{' '}
+              <span className="font-mono text-slate-700 dark:text-slate-300">.mapack</span> oraz{' '}
+              <span className="font-mono text-slate-700 dark:text-slate-300">.mapack.zip</span> —
+              nie trzeba zmieniać nazwy.
             </p>
 
             {/* Pasek postępu */}
             {isImporting && progress && (
               <div className="space-y-1.5 pt-1">
-                <div className="flex items-center justify-between text-[11px] text-slate-300">
+                <div className="flex items-center justify-between text-[11px] text-slate-700 dark:text-slate-300">
                   <span className="truncate pr-2">{progressLabel}</span>
                   <span className="font-mono shrink-0">{progress.percent}%</span>
                 </div>
-                <div className="h-2 w-full rounded-full bg-slate-800 overflow-hidden">
+                <div className="h-2 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
                   <div
-                    className="h-full bg-emerald-500 transition-all duration-150"
+                    className="h-full bg-emerald-600 dark:bg-emerald-500 transition-all duration-150"
                     style={{ width: `${progress.percent}%` }}
                   />
                 </div>
@@ -215,28 +218,28 @@ export function OfflinePacksModal({
 
           {/* Komunikat błędu */}
           {error && (
-            <div className="flex items-start gap-2 rounded-xl bg-red-500/15 border border-red-500/40 p-3 text-xs text-red-200">
-              <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+            <div className="flex items-start gap-2 rounded-xl bg-red-50 dark:bg-red-500/15 border border-red-200 dark:border-red-500/40 p-3 text-xs text-red-700 dark:text-red-200">
+              <AlertTriangle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
               <span>{error}</span>
             </div>
           )}
 
           {/* Komunikat sukcesu */}
           {successMessage && (
-            <div className="flex items-start gap-2 rounded-xl bg-emerald-500/15 border border-emerald-500/40 p-3 text-xs text-emerald-100">
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+            <div className="flex items-start gap-2 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/40 p-3 text-xs text-emerald-800 dark:text-emerald-100">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
               <span>{successMessage}</span>
             </div>
           )}
 
           {/* Lista zapisanych paczek */}
           {isLoading ? (
-            <div className="flex items-center justify-center gap-2 py-8 text-xs text-slate-400">
+            <div className="flex items-center justify-center gap-2 py-8 text-xs text-slate-500 dark:text-slate-400">
               <Loader2 className="w-4 h-4 animate-spin" />
               Wczytywanie zapisanych paczek...
             </div>
           ) : packs.length === 0 ? (
-            <p className="rounded-xl border border-dashed border-slate-800 py-6 px-4 text-center text-xs text-slate-500">
+            <p className="rounded-xl border border-dashed border-slate-300 dark:border-slate-800 py-6 px-4 text-center text-xs text-slate-500">
               Brak zapisanych paczek offline. Kliknij przycisk powyżej i wskaż pobrany plik{' '}
               <span className="font-mono">.mapack</span>.
             </p>
@@ -254,23 +257,23 @@ export function OfflinePacksModal({
                     key={pack.id}
                     className={`rounded-xl border p-3.5 space-y-2.5 ${
                       isActive
-                        ? 'bg-emerald-500/10 border-emerald-500/50'
-                        : 'bg-slate-950/70 border-slate-800'
+                        ? 'bg-emerald-50/80 border-emerald-500/50 dark:bg-emerald-500/10 dark:border-emerald-500/50'
+                        : 'bg-slate-50/70 border-slate-200 dark:bg-slate-950/70 dark:border-slate-800'
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <span className="text-xs font-semibold text-slate-100 truncate">
+                          <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                             {manifest.name}
                           </span>
                           {isActive && (
-                            <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/20 text-[10px] font-medium text-emerald-300 shrink-0">
+                            <span className="px-1.5 py-0.5 rounded-md bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 text-[10px] font-medium dark:text-emerald-300 shrink-0">
                               Aktywna
                             </span>
                           )}
                         </div>
-                        <div className="text-[11px] text-slate-400 font-mono">
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
                           {formatSizeMB(pack.sizeBytes)} • {formatDate(pack.importedAt)}
                         </div>
                       </div>
@@ -283,8 +286,8 @@ export function OfflinePacksModal({
                             disabled={isImporting || isDeleting}
                             className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition disabled:opacity-40 ${
                               isActive
-                                ? 'bg-emerald-600 border-emerald-500 text-white'
-                                : 'bg-sky-500/15 border-sky-500/40 text-sky-200 hover:bg-sky-500/25'
+                                ? 'bg-emerald-600 border-emerald-600 text-white dark:border-emerald-500'
+                                : 'bg-white border-emerald-500/50 text-emerald-700 hover:bg-emerald-50 dark:bg-sky-500/15 dark:border-sky-500/40 dark:text-sky-200 dark:hover:bg-sky-500/25'
                             }`}
                           >
                             <Compass className="w-3.5 h-3.5" />
@@ -296,7 +299,7 @@ export function OfflinePacksModal({
                           type="button"
                           onClick={() => void handleDelete(pack)}
                           disabled={isImporting || isDeleting}
-                          className="p-1.5 rounded-lg bg-slate-900 border border-slate-700 text-rose-300 hover:bg-rose-500/20 hover:border-rose-500/40 transition disabled:opacity-40"
+                          className="p-1.5 rounded-lg bg-white border border-slate-200 text-rose-600 hover:bg-rose-50 hover:border-rose-300 dark:bg-slate-900 dark:border-slate-700 dark:text-rose-300 dark:hover:bg-rose-500/20 dark:hover:border-rose-500/40 transition disabled:opacity-40"
                           title={`Usuń ${manifest.name}`}
                           aria-label={`Usuń ${manifest.name}`}
                         >
@@ -309,19 +312,19 @@ export function OfflinePacksModal({
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-300">
+                    <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-600 dark:text-slate-300">
                       <span>Podkład: {manifest.layers.basemap ? 'TAK' : 'brak'}</span>
                       <span>GeoJSON: {manifest.layers.geojson.length}</span>
                       <span>
                         DEM: {demCount} • Cień: {hsCount}
                       </span>
-                      <span className="text-slate-400">
+                      <span className="text-slate-500 dark:text-slate-400">
                         z{manifest.minZoom}–z{manifest.maxZoom}
                       </span>
                     </div>
 
                     {manifest.warnings.length > 0 && (
-                      <ul className="pt-1.5 border-t border-slate-800 space-y-0.5 text-[11px] text-amber-200 list-disc list-inside">
+                      <ul className="pt-1.5 border-t border-slate-200 dark:border-slate-800 space-y-0.5 text-[11px] text-amber-700 dark:text-amber-200 list-disc list-inside">
                         {manifest.warnings.map((warning) => (
                           <li key={warning}>{warning}</li>
                         ))}
@@ -335,12 +338,12 @@ export function OfflinePacksModal({
         </div>
 
         {/* Stopka */}
-        <div className="shrink-0 flex justify-end px-5 py-3 border-t border-slate-800 bg-slate-900/60">
+        <div className="shrink-0 flex justify-end px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60">
           <button
             type="button"
             onClick={onClose}
             disabled={isImporting}
-            className="px-4 py-2 rounded-xl border border-slate-700 text-xs font-medium text-slate-300 hover:bg-slate-800 transition disabled:opacity-40"
+            className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition disabled:opacity-40"
           >
             Zamknij
           </button>

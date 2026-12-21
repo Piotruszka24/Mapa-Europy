@@ -14,10 +14,56 @@ body,
 
 .maplibregl-ctrl-attrib {
   font-size: 10px !important;
-  background: rgba(15, 23, 42, 0.72) !important;
-  color: #cbd5e1 !important;
+  background: rgba(255, 255, 255, 0.85) !important;
+  color: #475569 !important;
 }
 
 .maplibregl-ctrl-attrib a {
+  color: #334155 !important;
+}
+
+.dark .maplibregl-ctrl-attrib {
+  background: rgba(15, 23, 42, 0.78) !important;
+  color: #cbd5e1 !important;
+}
+
+.dark .maplibregl-ctrl-attrib a {
   color: #94a3b8 !important;
+}
+
+.dark .maplibregl-ctrl-scale {
+  background-color: rgba(15, 23, 42, 0.78) !important;
+  border-color: #cbd5e1 !important;
+  color: #f1f5f9 !important;
+}
+
+@media (max-width: 767px) {
+  /* Ukryj przyciski +/- oraz domyślny przycisk GPS — obsługujemy je gestami i przyciskiem po lewej */
+  .maplibregl-ctrl-bottom-right .maplibregl-ctrl-group {
+    display: none;
+  }
+
+  /* Przenieś podziałkę skali pod pasek wyszukiwania w prawy górny róg */
+  .maplibregl-ctrl-bottom-left {
+    top: 4.75rem;
+    right: 0.75rem;
+    bottom: auto !important;
+    left: auto !important;
+  }
+
+  .maplibregl-ctrl-bottom-left .maplibregl-ctrl {
+    margin: 0 !important;
+  }
+}
+
+@media (min-width: 768px) {
+  .maplibregl-ctrl-top-right,
+  .maplibregl-ctrl-bottom-right {
+    transition: right 200ms ease;
+  }
+
+  .euromap-sidebar-open .maplibregl-ctrl-top-right,
+  .euromap-sidebar-open .maplibregl-ctrl-bottom-right {
+    right: 24rem;
+  }
 }

@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, type MutableRefObject } from 'react';
 import maplibregl from 'maplibre-gl';
 import type {
   LayerVisibility,
   MapSourceMode,
+  SelectedPlace,
   ServerStatus,
   ZoomDetailMode,
 } from '../types/map';
@@ -51,6 +52,11 @@ interface MapViewProps {
   isSelectingBbox: boolean;
   selectedBbox: [number, number, number, number] | null;
   onSelectBbox: (bbox: [number, number, number, number]) => void;
+  gpsTriggerRef?: MutableRefObject<(() => boolean) | null>;
+  onGpsActiveChange?: (active: boolean) => void;
+  selectedPlace: SelectedPlace | null;
+  onSelectPlace: (place: SelectedPlace) => void;
+
 }
 
 const INITIAL_CENTER: [number, number] = [19.95, 49.25];
@@ -71,6 +77,119 @@ const AID_INTERACTIVE_LAYERS = [
   OVERLAY_IDS.topoAidLineLayer,
   OVERLAY_IDS.topoAidPointLayer,
 ] as const;
+
+const POI_INTERACTIVE_LAYERS = [
+  OVERLAY_IDS.topoPeakLayer,
+  OVERLAY_IDS.topoHutLayer,
+  OVERLAY_IDS.topoPassLayer,
+  OVERLAY_IDS.topoViewpointLayer,
+  OVERLAY_IDS.topoWaterLabelLayer,
+  OVERLAY_IDS.topoGlacierLabelLayer,
+  'labels-places',
+] as const;
+
+function getExistingPoiLayers(map: maplibregl.Map): string[] {
+  const styleLayers = map.getStyle()?.layers;
+  if (!styleLayers) return [];
+  const existing = new Set(styleLayers.map((l) => l.id));
+  return POI_INTERACTIVE_LAYERS.filter((id) => existing.has(id));
+}
+
+function parseElevation(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return Math.round(raw);
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim().replace(',', '.');
+    if (!trimmed) return null;
+    const parsed = Number(trimmed);
+    if (Number.isFinite(parsed)) return Math.round(parsed);
+  }
+  return null;
+}
+
+function getPlaceKindLabel(kind: string, layerId: string): string {
+  if (layerId === 'labels-places') return 'Miejscowość';
+  switch (kind) {
+    case 'peak':
+    case 'volcano':
+      return 'Szczyt';
+    case 'hut':
+    case 'alpine_hut':
+      return 'Schronisko';
+    case 'pass':
+    case 'saddle':
+      return 'Przełęcz';
+    case 'viewpoint':
+      return 'Punkt widokowy';
+    case 'water':
+    case 'lake':
+    case 'pond':
+      return 'Jezioro/Staw';
+    case 'glacier':
+      return 'Lodowiec';
+    case 'city':
+    case 'town':
+    case 'village':
+    case 'hamlet':
+    case 'suburb':
+    case 'locality':
+    case 'place':
+      return 'Miejscowość';
+    default:
+      return 'Punkt na mapie';
+  }
+}
+
+function featureToSelectedPlace(
+  feature: maplibregl.MapGeoJSONFeature,
+  fallbackLngLat: maplibregl.LngLat
+): SelectedPlace | null {
+  const props = (feature.properties ?? {}) as Record<string, unknown>;
+  const namePl = typeof props['name:pl'] === 'string' ? props['name:pl'].trim() : '';
+  const nameRaw = typeof props.name === 'string' ? props.name.trim() : '';
+  const name = namePl || nameRaw;
+  if (!name) return null;
+
+  const layerId = feature.layer?.id ?? '';
+  const rawKind = typeof props.kind === 'string' ? props.kind.trim() : '';
+  const kind = rawKind || (layerId === 'labels-places' ? 'place' : 'point');
+  const ele = parseElevation(props.ele);
+
+  let lng = fallbackLngLat.lng;
+  let lat = fallbackLngLat.lat;
+  if (feature.geometry.type === 'Point') {
+    const [gLng, gLat] = feature.geometry.coordinates;
+    if (typeof gLng === 'number' && typeof gLat === 'number') {
+      lng = gLng;
+      lat = gLat;
+    }
+  }
+
+  return {
+    name,
+    kind,
+    kindLabel: getPlaceKindLabel(kind, layerId),
+    ele,
+    lng,
+    lat,
+  };
+}
+
+function createSelectedPlacePinElement(name: string): HTMLDivElement {
+  const el = document.createElement('div');
+  el.style.width = '30px';
+  el.style.height = '40px';
+  el.style.cursor = 'pointer';
+  el.style.userSelect = 'none';
+  el.style.filter = 'drop-shadow(0 3px 6px rgba(15, 23, 42, 0.45))';
+  el.title = name;
+  el.innerHTML =
+    '<svg viewBox="0 0 30 40" width="30" height="40" xmlns="http://www.w3.org/2000/svg">' +
+    '<path d="M15 1C7.27 1 1 7.27 1 15c0 9.95 12.66 22.86 13.2 23.4a1.12 1.12 0 0 0 1.6 0C16.34 37.86 29 24.95 29 15 29 7.27 22.73 1 15 1z" fill="#dc2626" stroke="#ffffff" stroke-width="2"/>' +
+    '<circle cx="15" cy="14.5" r="5" fill="#ffffff"/>' +
+    '</svg>';
+  return el;
+}
+
 
 const EMPTY_FEATURE_COLLECTION: GeoJSON.FeatureCollection = {
   type: 'FeatureCollection',
@@ -336,9 +455,17 @@ export function MapView({
   isSelectingBbox,
   selectedBbox,
   onSelectBbox,
+  gpsTriggerRef,
+  selectedPlace,
+  onSelectPlace,
+  onGpsActiveChange,
+
 }: MapViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
+  const geolocateControlRef = useRef<maplibregl.GeolocateControl | null>(null);
+  const onGpsActiveChangeRef = useRef(onGpsActiveChange);
+  onGpsActiveChangeRef.current = onGpsActiveChange;
   const markersRef = useRef<maplibregl.Marker[]>([]);
   const aidPopupRef = useRef<maplibregl.Popup | null>(null);
   const hoverMarkerRef = useRef<{
@@ -352,7 +479,18 @@ export function MapView({
   const lastStyleKeyRef = useRef<string>('online');
   const lastDetailZoomState = useRef<boolean | null>(null);
   const lastFittedPackIdRef = useRef<string | null>(null);
-
+  const selectedPlaceMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const waypointsRef = useRef<Waypoint[]>(waypoints);
+  const onSelectPlaceRef = useRef(onSelectPlace);
+  const lastTouchAtRef = useRef(0);
+  const longPressSuppressClickUntilRef = useRef(0);
+  const pendingOfflineFitBoundsRef = useRef<{
+    packId: string;
+    bbox: [number, number, number, number];
+    maxZoom: number;
+  } | null>(null);
+  waypointsRef.current = waypoints;
+  onSelectPlaceRef.current = onSelectPlace;
   const sourceModeRef = useRef<MapSourceMode>(sourceMode);
   const layersRef = useRef<LayerVisibility>(layers);
   const detailModeRef = useRef<ZoomDetailMode>(detailMode);
@@ -1437,6 +1575,36 @@ export function MapView({
     [ensureRouteLayers, ensureBboxLayers, ensureTopoAidLayers, ensureTopoPoiLayers]
   );
 
+    const flushPendingOfflineFitBounds = useCallback((map: maplibregl.Map) => {
+    const pending = pendingOfflineFitBoundsRef.current;
+    if (!pending) return;
+
+    if (
+      sourceModeRef.current !== 'offline' ||
+      activeOfflinePackRef.current?.id !== pending.packId
+    ) {
+      pendingOfflineFitBoundsRef.current = null;
+      return;
+    }
+
+    pendingOfflineFitBoundsRef.current = null;
+    lastFittedPackIdRef.current = pending.packId;
+
+    const [w, s, e, n] = pending.bbox;
+    map.fitBounds(
+      [
+        [w, s],
+        [e, n],
+      ],
+      {
+        padding: 48,
+        duration: 700,
+        maxZoom: Math.max(pending.maxZoom, 13),
+      }
+    );
+  }, []);
+
+
   // Inicjalizacja instancji MapLibre
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -1453,32 +1621,216 @@ export function MapView({
       attributionControl: { compact: true },
     });
 
-    map.addControl(
-      new maplibregl.GeolocateControl({
-        positionOptions: {
-          enableHighAccuracy: true,
-          timeout: 15_000,
-          maximumAge: 5_000,
-        },
-        trackUserLocation: true,        showAccuracyCircle: true,
-      }),
-      'bottom-right'
-    );
+        const geolocateControl = new maplibregl.GeolocateControl({
+      positionOptions: {
+        enableHighAccuracy: true,
+        timeout: 15_000,
+        maximumAge: 5_000,
+      },
+      trackUserLocation: true,
+      showAccuracyCircle: true,
+    });
+    geolocateControl.on('trackuserlocationstart', () => onGpsActiveChangeRef.current?.(true));
+    geolocateControl.on('trackuserlocationend', () => onGpsActiveChangeRef.current?.(false));
+    geolocateControl.on('error', () => onGpsActiveChangeRef.current?.(false));
+    geolocateControlRef.current = geolocateControl;
+    map.addControl(geolocateControl, 'bottom-right');
+
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
     map.addControl(new maplibregl.ScaleControl({ maxWidth: 120, unit: 'metric' }), 'bottom-left');
 
     const handleStyleReady = () => {
       applyOverlays(map);
+      flushPendingOfflineFitBounds(map);
     };
 
     map.on('load', handleStyleReady);
     map.on('style.load', handleStyleReady);
 
+        // Gest przytrzymania (long-press 500 ms) na urządzeniach dotykowych
+    const canvas = map.getCanvas();
+    let longPressTimer: number | null = null;
+    let longPressTriggered = false;
+    let touchStartX = 0;
+    let touchStartY = 0;
+
+    const cancelLongPress = () => {
+      if (longPressTimer !== null) {
+        window.clearTimeout(longPressTimer);
+        longPressTimer = null;
+      }
+    };
+
+    const handleTouchStart = (ev: TouchEvent) => {
+      lastTouchAtRef.current = Date.now();
+      cancelLongPress();
+      longPressTriggered = false;
+
+      if (ev.touches.length !== 1 || isSelectingBboxRef.current) return;
+      touchStartX = ev.touches[0].clientX;
+      touchStartY = ev.touches[0].clientY;
+
+      longPressTimer = window.setTimeout(() => {
+        longPressTimer = null;
+        longPressTriggered = true;
+        longPressSuppressClickUntilRef.current = Date.now() + 800;
+        navigator.vibrate?.(20);
+
+        const rect = canvas.getBoundingClientRect();
+        const lngLat = map.unproject(
+          new maplibregl.Point(touchStartX - rect.left, touchStartY - rect.top)
+        );
+
+        if (waypointsRef.current.length > 0 && isPlanningModeRef.current) {
+          onAddWaypointRef.current({ lng: lngLat.lng, lat: lngLat.lat });
+        } else {
+          onSelectPlaceRef.current({
+            name: 'Punkt na mapie',
+            kind: 'point',
+            kindLabel: 'Punkt na mapie',
+            ele: null,
+            lng: lngLat.lng,
+            lat: lngLat.lat,
+          });
+        }
+      }, 500);
+    };
+
+    const handleTouchMove = (ev: TouchEvent) => {
+      if (longPressTimer === null) return;
+      if (ev.touches.length !== 1) {
+        cancelLongPress();
+        return;
+      }
+      const dx = ev.touches[0].clientX - touchStartX;
+      const dy = ev.touches[0].clientY - touchStartY;
+      if (dx * dx + dy * dy > 100) {
+        cancelLongPress();
+      }
+    };
+
+    const handleTouchEnd = () => {
+      lastTouchAtRef.current = Date.now();
+      cancelLongPress();
+      if (longPressTriggered) {
+        longPressSuppressClickUntilRef.current = Date.now() + 500;
+        longPressTriggered = false;
+      }
+    };
+
+      const mapContainer = map.getContainer();
+    let isTouchActive = false;
+
+    const handleContainerTouchStart = () => {
+      isTouchActive = true;
+      lastTouchAtRef.current = Date.now();
+    };
+
+    const handleContainerTouchEnd = (ev: TouchEvent) => {
+      lastTouchAtRef.current = Date.now();
+      if (ev.touches.length === 0) {
+        isTouchActive = false;
+      }
+    };
+
+    const handleContainerContextMenu = (ev: MouseEvent) => {
+      const pointerType = (ev as MouseEvent & { pointerType?: string }).pointerType;
+      if (pointerType === 'mouse') return;
+
+      const now = Date.now();
+      if (
+        pointerType === 'touch' ||
+        isTouchActive ||
+        longPressTriggered ||
+        longPressTimer !== null ||
+        now - lastTouchAtRef.current < 1500 ||
+        now < longPressSuppressClickUntilRef.current
+      ) {
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+    };
+
+    canvas.addEventListener('touchstart', handleTouchStart, { passive: true });
+    canvas.addEventListener('touchmove', handleTouchMove, { passive: true });
+    canvas.addEventListener('touchend', handleTouchEnd, { passive: true });
+    canvas.addEventListener('touchcancel', handleTouchEnd, { passive: true });
+    mapContainer.addEventListener('touchstart', handleContainerTouchStart, {
+      capture: true,
+      passive: true,
+    });
+    mapContainer.addEventListener('touchend', handleContainerTouchEnd, {
+      capture: true,
+      passive: true,
+    });
+    mapContainer.addEventListener('touchcancel', handleContainerTouchEnd, {
+      capture: true,
+      passive: true,
+    });
+    mapContainer.addEventListener('contextmenu', handleContainerContextMenu, { capture: true });
+
+    const cleanupTouchLongPress = () => {
+      cancelLongPress();
+      isTouchActive = false;
+      canvas.removeEventListener('touchstart', handleTouchStart);
+      canvas.removeEventListener('touchmove', handleTouchMove);
+      canvas.removeEventListener('touchend', handleTouchEnd);
+      canvas.removeEventListener('touchcancel', handleTouchEnd);
+      mapContainer.removeEventListener('touchstart', handleContainerTouchStart, { capture: true });
+      mapContainer.removeEventListener('touchend', handleContainerTouchEnd, { capture: true });
+      mapContainer.removeEventListener('touchcancel', handleContainerTouchEnd, { capture: true });
+      mapContainer.removeEventListener('contextmenu', handleContainerContextMenu, {
+        capture: true,
+      });
+    };
+
+
     map.on('click', (e) => {
-      if (isSelectingBboxRef.current || Date.now() < bboxSuppressClickUntilRef.current) return;
+      const now = Date.now();
+      if (
+        isSelectingBboxRef.current ||
+        now < bboxSuppressClickUntilRef.current ||
+        now < longPressSuppressClickUntilRef.current
+      ) {
+        return;
+      }
+
+      const orig = e.originalEvent as MouseEvent & { pointerType?: string };
+      const isTouch = orig.pointerType === 'touch' || now - lastTouchAtRef.current < 700;
+
+      // 1. Klikalne POI (szczyty, schroniska, przełęcze, stawy, miejscowości)
+      const isOutdoorHdCovering =
+        sourceModeRef.current !== 'offline' &&
+        detailModeRef.current === 'outdoor-hd' &&
+        map.getZoom() >= DETAIL_ZOOM_THRESHOLD;
+
+      if (!isOutdoorHdCovering) {
+        const poiLayers = getExistingPoiLayers(map);
+        if (poiLayers.length > 0) {
+          const pad = isTouch ? 12 : 6;
+          const bbox: [maplibregl.PointLike, maplibregl.PointLike] = [
+            [e.point.x - pad, e.point.y - pad],
+            [e.point.x + pad, e.point.y + pad],
+          ];
+          const hits = map.queryRenderedFeatures(bbox, { layers: poiLayers });
+          for (const hit of hits) {
+            const place = featureToSelectedPlace(hit, e.lngLat);
+            if (place) {
+              onSelectPlaceRef.current(place);
+              return;
+            }
+          }
+        }
+      }
+
+      // 2. Na dotyku zwykłe tapnięcie w pustą mapę nie dodaje punktu
+      if (isTouch) return;
+
+      // 3. Na komputerze (mysz) dodaj punkt w trybie planowania
       if (!isPlanningModeRef.current) return;
       onAddWaypointRef.current({ lng: e.lngLat.lng, lat: e.lngLat.lat });
     });
+
 
     // Synchronizacja Mapa -> Wykres
     map.on('mousemove', ROUTE_IDS.hitLayer, (e) => {
@@ -1557,6 +1909,27 @@ export function MapView({
       });
     }
 
+        // Kursor pointer po najechaniu na klikalne szczyty, schroniska, przełęcze i miejscowości
+    for (const layerId of POI_INTERACTIVE_LAYERS) {
+      map.on('mouseenter', layerId, () => {
+        if (isSelectingBboxRef.current) return;
+        if (
+          sourceModeRef.current !== 'offline' &&
+          detailModeRef.current === 'outdoor-hd' &&
+          map.getZoom() >= DETAIL_ZOOM_THRESHOLD
+        ) {
+          return;
+        }
+        map.getCanvas().style.cursor = 'pointer';
+      });
+
+      map.on('mouseleave', layerId, () => {
+        map.getCanvas().style.cursor =
+          isPlanningModeRef.current || isSelectingBboxRef.current ? 'crosshair' : '';
+      });
+    }
+
+
     const syncDetailZoomState = () => {
       const available = map.getZoom() >= DETAIL_ZOOM_THRESHOLD;
       if (lastDetailZoomState.current !== available) {
@@ -1592,13 +1965,29 @@ export function MapView({
       aidPopupRef.current = null;
       map.remove();
       mapRef.current = null;
+      geolocateControlRef.current = null;
+      onGpsActiveChangeRef.current?.(false);
       isFirstStyleRun.current = true;
       lastStyleKeyRef.current = 'online';
       lastDetailZoomState.current = null;
       lastMapHoverIdxRef.current = null;
       lastFittedPackIdRef.current = null;
+      pendingOfflineFitBoundsRef.current = null;
+      selectedPlaceMarkerRef.current?.remove();
+      selectedPlaceMarkerRef.current = null;
+      cleanupTouchLongPress();
     };
-  }, [applyOverlays]);
+  }, [applyOverlays, flushPendingOfflineFitBounds]);
+
+    // Udostępnienie wyzwalacza GPS dla mobilnego przycisku w MobileChrome
+  useEffect(() => {
+    if (!gpsTriggerRef) return;
+    gpsTriggerRef.current = () => geolocateControlRef.current?.trigger() ?? false;
+    return () => {
+      gpsTriggerRef.current = null;
+    };
+  }, [gpsTriggerRef]);
+
 
   // Kursor w trybie planowania lub zaznaczania bbox
   useEffect(() => {
@@ -1748,9 +2137,11 @@ export function MapView({
   ]);
 
   // Centrowanie mapy na prostokąt wybranej paczki offline
+    // Centrowanie mapy na prostokąt wybranej paczki offline (po załadowaniu nowego stylu)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || sourceMode !== 'offline' || !activeOfflinePack) {
+      pendingOfflineFitBoundsRef.current = null;
       if (sourceMode !== 'offline') {
         lastFittedPackIdRef.current = null;
       }
@@ -1758,21 +2149,19 @@ export function MapView({
     }
 
     if (lastFittedPackIdRef.current === activeOfflinePack.id) return;
-    lastFittedPackIdRef.current = activeOfflinePack.id;
 
-    const [w, s, e, n] = activeOfflinePack.manifest.bbox;
-    map.fitBounds(
-      [
-        [w, s],
-        [e, n],
-      ],
-      {
-        padding: 48,
-        duration: 700,
-        maxZoom: Math.max(activeOfflinePack.manifest.maxZoom, 13),
-      }
-    );
-  }, [sourceMode, activeOfflinePack]);
+    pendingOfflineFitBoundsRef.current = {
+      packId: activeOfflinePack.id,
+      bbox: activeOfflinePack.manifest.bbox,
+      maxZoom: activeOfflinePack.manifest.maxZoom,
+    };
+
+    const expectedStyleKey = `offline:${activeOfflinePack.id}`;
+    if (lastStyleKeyRef.current === expectedStyleKey && map.isStyleLoaded()) {
+      flushPendingOfflineFitBounds(map);
+    }
+  }, [sourceMode, activeOfflinePack, flushPendingOfflineFitBounds]);
+
 
   // Przełączanie widoczności szlaków, cieniowania i warstwic
   useEffect(() => {
@@ -1991,6 +2380,32 @@ export function MapView({
     });
   }, [waypoints]);
 
+    // Czerwona pinezka wybranego miejsca (POI lub punkt z przytrzymania na telefonie)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (selectedPlaceMarkerRef.current) {
+      selectedPlaceMarkerRef.current.remove();
+      selectedPlaceMarkerRef.current = null;
+    }
+
+    if (!selectedPlace) return;
+
+    const el = createSelectedPlacePinElement(selectedPlace.name);
+    el.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+    });
+
+    selectedPlaceMarkerRef.current = new maplibregl.Marker({
+      element: el,
+      anchor: 'bottom',
+    })
+      .setLngLat([selectedPlace.lng, selectedPlace.lat])
+      .addTo(map);
+  }, [selectedPlace]);
+
+  
   // Dopasowanie widoku do trasy
   useEffect(() => {
     if (fitBoundsTrigger === 0) return;

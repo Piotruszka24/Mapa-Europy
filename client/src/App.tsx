@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Mountain, Map as MapIcon } from 'lucide-react';
 import { MapView } from './components/MapView';
 import { ExportPackModal } from './components/ExportPackModal';
 import { OfflinePacksModal } from './components/OfflinePacksModal';
-import { ControlPanel } from './components/ControlPanel';
-import { RoutePanel } from './components/RoutePanel';
+import { DesktopSidebar, type SidebarTab } from './components/DesktopSidebar';
+import { MobileChrome } from './components/MobileChrome';
 import { ElevationChart } from './components/ElevationChart';
+import { useTheme } from './hooks/useTheme';
 import { fetchServerStatus } from './services/serverApi';
 import { calculateRoute } from './services/brouterApi';
 import { reverseGeocode } from './services/geocodeApi';
@@ -14,6 +15,7 @@ import { getOfflinePack, type OfflinePackMeta } from './services/offlinePackStor
 import type {
   LayerVisibility,
   MapSourceMode,
+  SelectedPlace,
   ServerStatus,
   ZoomDetailMode,
 } from './types/map';
@@ -26,7 +28,23 @@ function createWaypointId(): string {
   return `wp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
+function formatPlaceSubtitle(place: SelectedPlace): string | undefined {
+  const parts: string[] = [];
+  if (place.kindLabel && place.kind !== 'point') {
+    parts.push(place.kindLabel);
+  }
+  if (typeof place.ele === 'number' && Number.isFinite(place.ele)) {
+    parts.push(`${Math.round(place.ele)} m n.p.m.`);
+  }
+  if (parts.length > 0) return parts.join(' • ');
+  return place.subtitle;
+}
+
 export default function App() {
+  const { theme, isDark, setTheme } = useTheme();
+  const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('planner');
+
   const [sourceMode, setSourceMode] = useState<MapSourceMode>('online');
   const [detailMode, setDetailMode] = useState<ZoomDetailMode>('vector');
   const [isDetailZoomAvailable, setIsDetailZoomAvailable] = useState(true);
@@ -44,7 +62,8 @@ export default function App() {
   const [profile, setProfile] = useState<RoutingProfile>('hiking');
   const [waypoints, setWaypoints] = useState<Waypoint[]>([]);
   const [route, setRoute] = useState<RouteData | null>(null);
-  const [routeColorMode, setRouteColorMode] = useState<RouteColorMode>('slope');
+  const [routeColorMode, setRouteColorMode] = useState<RouteColorMode>('solid');
+  const [isRouteStatsOpen, setIsRouteStatsOpen] = useState(false);
   const [hoveredPointIndex, setHoveredPointIndex] = useState<number | null>(null);
   const [focusPoint, setFocusPoint] = useState<{ lng: number; lat: number; seq: number } | null>(
     null
@@ -53,10 +72,19 @@ export default function App() {
   const [routingError, setRoutingError] = useState<string | null>(null);
   const [fitBoundsTrigger, setFitBoundsTrigger] = useState(0);
 
+  const [selectedPlace, setSelectedPlace] = useState<SelectedPlace | null>(null);
+
   const [isSelectingBbox, setIsSelectingBbox] = useState(false);
   const [selectedBbox, setSelectedBbox] = useState<[number, number, number, number] | null>(null);
   const [isOfflinePacksOpen, setIsOfflinePacksOpen] = useState(false);
   const [activeOfflinePack, setActiveOfflinePack] = useState<OfflinePackMeta | null>(null);
+
+  const gpsTriggerRef = useRef<(() => boolean) | null>(null);
+  const [isGpsActive, setIsGpsActive] = useState(false);
+
+  const handleTriggerGps = useCallback(() => {
+    gpsTriggerRef.current?.();
+  }, []);
 
   // Przywrócenie ostatnio wybranej paczki offline z localStorage
   useEffect(() => {
@@ -75,6 +103,7 @@ export default function App() {
   }, []);
 
   const handleStartSelectBbox = () => {
+    setSelectedPlace(null);
     setSelectedBbox(null);
     setIsSelectingBbox(true);
   };
@@ -154,6 +183,7 @@ export default function App() {
       setRoute(null);
       setRoutingError(null);
       setIsRouting(false);
+      setIsRouteStatsOpen(false);
       return;
     }
 
@@ -195,12 +225,86 @@ export default function App() {
   };
 
   const handleAddWaypoint = useCallback(
-    (pos: { lng: number; lat: number }) => {
+    (pos: { lng: number; lat: number; name?: string; subtitle?: string }) => {
       const id = createWaypointId();
-      setWaypoints((prev) => [...prev, { id, lng: pos.lng, lat: pos.lat }]);
-      enrichWaypointName(id, pos.lng, pos.lat);
+      const customName = pos.name?.trim();
+      setWaypoints((prev) => [
+        ...prev,
+        {
+          id,
+          lng: pos.lng,
+          lat: pos.lat,
+          ...(customName ? { name: customName } : {}),
+          ...(pos.subtitle ? { subtitle: pos.subtitle } : {}),
+        },
+      ]);
+      if (!customName) {
+        enrichWaypointName(id, pos.lng, pos.lat);
+      }
     },
     [enrichWaypointName]
+  );
+
+  const handleSetStartWaypoint = useCallback(
+    (pos: { lng: number; lat: number; name?: string; subtitle?: string }) => {
+      const id = createWaypointId();
+      const customName = pos.name?.trim();
+      setWaypoints((prev) => [
+        {
+          id,
+          lng: pos.lng,
+          lat: pos.lat,
+          ...(customName ? { name: customName } : {}),
+          ...(pos.subtitle ? { subtitle: pos.subtitle } : {}),
+        },
+        ...prev,
+      ]);
+      if (!customName) {
+        enrichWaypointName(id, pos.lng, pos.lat);
+      }
+    },
+    [enrichWaypointName]
+  );
+
+  const handleSelectPlace = useCallback((place: SelectedPlace) => {
+    setSelectedPlace(place);
+    setIsSidebarOpen(true);
+  }, []);
+
+  const handleClosePlace = useCallback(() => {
+    setSelectedPlace(null);
+  }, []);
+
+  const handleAddPlaceToRoute = useCallback(
+    (place: SelectedPlace) => {
+      const isGenericPoint = place.kind === 'point';
+      handleAddWaypoint({
+        lng: place.lng,
+        lat: place.lat,
+        name: isGenericPoint ? undefined : place.name,
+        subtitle: isGenericPoint ? undefined : formatPlaceSubtitle(place),
+      });
+      setSelectedPlace(null);
+      setSidebarTab('planner');
+      setIsSidebarOpen(true);
+    },
+    [handleAddWaypoint]
+  );
+
+  const handleSetPlaceAsStart = useCallback(
+    (place: SelectedPlace) => {
+      const isGenericPoint = place.kind === 'point';
+      handleSetStartWaypoint({
+        lng: place.lng,
+        lat: place.lat,
+        name: isGenericPoint ? undefined : place.name,
+        subtitle: isGenericPoint ? undefined : formatPlaceSubtitle(place),
+      });
+      setSelectedPlace(null);
+      setSidebarTab('planner');
+      setIsSidebarOpen(true);
+    },
+    [handleSetStartWaypoint]
   );
 
   const handleMoveWaypoint = useCallback(
@@ -232,6 +336,19 @@ export default function App() {
     setRoute(null);
     setRoutingError(null);
     setHoveredPointIndex(null);
+    setIsRouteStatsOpen(false);
+  }, []);
+
+  const handleCloseRouteStats = useCallback(() => {
+    setIsRouteStatsOpen(false);
+    setHoveredPointIndex(null);
+  }, []);
+
+  const handleToggleRouteStats = useCallback(() => {
+    setIsRouteStatsOpen((prev) => {
+      if (prev) setHoveredPointIndex(null);
+      return !prev;
+    });
   }, []);
 
   const handleSelectChartPoint = useCallback((point: AnalyzedRoutePoint) => {
@@ -242,8 +359,52 @@ export default function App() {
     }));
   }, []);
 
+  const routePanelProps = {
+    isPlanningMode,
+    onTogglePlanningMode: () => setIsPlanningMode((prev) => !prev),
+    profile,
+    onProfileChange: setProfile,
+    waypoints,
+    route,
+    analysis,
+    routeColorMode,
+    onRouteColorModeChange: setRouteColorMode,
+    isStatsOpen: isRouteStatsOpen,
+    onToggleStats: handleToggleRouteStats,
+    isRouting,
+    routingError,
+    onRemoveWaypoint: handleRemoveWaypoint,
+    onUndoWaypoint: handleUndoWaypoint,
+    onReverseWaypoints: handleReverseWaypoints,
+    onClearRoute: handleClearRoute,
+    onFitRoute: () => setFitBoundsTrigger((n) => n + 1),
+  };
+
+  const controlPanelProps = {
+    sourceMode,
+    onSourceModeChange: handleSourceModeChange,
+    activeOfflinePack,
+    layers,
+    onToggleLayer: handleToggleLayer,
+    serverStatus,
+    serverError,
+    isCheckingServer,
+    onRefreshServer: checkServer,
+    coords,
+    isSelectingBbox,
+    onStartSelectBbox: handleStartSelectBbox,
+    onCancelSelectBbox: handleCancelSelectBbox,
+    onOpenOfflinePacks: () => setIsOfflinePacksOpen(true),
+    theme,
+    onSetTheme: setTheme,
+  };
+
   return (
-    <main className="relative w-full h-full overflow-hidden bg-slate-950">
+    <main
+      className={`relative w-full h-full overflow-hidden bg-slate-100 dark:bg-slate-950 ${
+        isSidebarOpen ? 'euromap-sidebar-open' : ''
+      }`}
+    >
       <MapView
         sourceMode={sourceMode}
         detailMode={detailMode}
@@ -267,98 +428,107 @@ export default function App() {
         isSelectingBbox={isSelectingBbox}
         selectedBbox={selectedBbox}
         onSelectBbox={handleSelectBbox}
+        selectedPlace={selectedPlace}
+        onSelectPlace={handleSelectPlace}
+        gpsTriggerRef={gpsTriggerRef}
+        onGpsActiveChange={setIsGpsActive}
       />
 
-      {/* Pływający przełącznik widoku pojawiający się po przybliżeniu >= z11 */}
-      {isDetailZoomAvailable && (
-        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1 p-1 rounded-full bg-slate-900/90 backdrop-blur-md border border-slate-700/80 shadow-2xl">
-          <button
-            type="button"
-            onClick={() => setDetailMode('vector')}
-            className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition ${
-              detailMode === 'vector'
-                ? 'bg-emerald-600 text-white shadow'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            <MapIcon className="w-3.5 h-3.5" />
-            Wektor
-          </button>
-          <button
-            type="button"
-            onClick={() => setDetailMode('outdoor-hd')}
-            className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition ${
-              detailMode === 'outdoor-hd'
-                ? 'bg-emerald-600 text-white shadow'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            <Mountain className="w-3.5 h-3.5" />
-            Góry HD
-          </button>
-        </div>
-      )}
+      {/* Nakładka dla pływających elementów (na desktopie centrowana obok prawego panelu) */}
+      <div
+        className={`pointer-events-none absolute inset-y-0 left-0 right-0 z-10 transition-[right] duration-200 ${
+          isSidebarOpen ? 'md:right-96' : ''
+        }`}
+      >
+        {/* Pływający przełącznik widoku: na telefonie pod paskiem wyszukiwania po lewej, na PC wyśrodkowany u góry */}
+        {isDetailZoomAvailable && sourceMode !== 'offline' && (
+          <div className="pointer-events-auto absolute top-[4.5rem] left-3 translate-x-0 md:top-3 md:left-1/2 md:-translate-x-1/2 flex items-center gap-1 p-1 rounded-full bg-white/95 dark:bg-slate-900/90 backdrop-blur-md border border-slate-200 dark:border-slate-700/80 shadow-lg">
+            <button
+              type="button"
+              onClick={() => setDetailMode('vector')}
+              className={`flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-full text-xs font-semibold transition ${
+                detailMode === 'vector'
+                  ? 'bg-emerald-600 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+              }`}
+            >
+              <MapIcon className="w-3.5 h-3.5" />
+              Wektor
+            </button>
+            <button
+              type="button"
+              onClick={() => setDetailMode('outdoor-hd')}
+              className={`flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-full text-xs font-semibold transition ${
+                detailMode === 'outdoor-hd'
+                  ? 'bg-emerald-600 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+              }`}
+            >
+              <Mountain className="w-3.5 h-3.5" />
+              Góry HD
+            </button>
+          </div>
+        )}
 
-      {/* Zwijany dolny panel: wykres profilu wysokości i nachylenia + zintegrowana legenda */}
-      {analysis && analysis.totalDistanceM > 0 && (
-        <ElevationChart
-          analysis={analysis}
-          colorMode={routeColorMode}
-          onColorModeChange={setRouteColorMode}
-          hoveredPointIndex={hoveredPointIndex}
-          onHoverPointChange={setHoveredPointIndex}
-          onSelectPoint={handleSelectChartPoint}
-        />
-      )}
+        {/* Baner podczas rysowania prostokąta do eksportu */}
+        {isSelectingBbox && (
+          <div className="pointer-events-auto absolute top-32 md:top-16 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 px-4 py-2 rounded-full bg-white/95 dark:bg-slate-900/95 border border-emerald-500/60 text-slate-900 dark:text-slate-100 text-xs font-medium shadow-xl whitespace-nowrap max-w-[calc(100%-1.5rem)]">
+            <span className="truncate">
+              Przeciągnij lewym przyciskiem myszy po mapie, aby zaznaczyć region
+            </span>
+            <button
+              type="button"
+              onClick={handleCancelSelectBbox}
+              className="px-2 py-0.5 rounded-full bg-slate-100 hover:bg-slate-200 text-amber-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-amber-300 transition shrink-0"
+            >
+              Anuluj
+            </button>
+          </div>
+        )}
 
-      <ControlPanel
-        sourceMode={sourceMode}
-        onSourceModeChange={handleSourceModeChange}
-        activeOfflinePack={activeOfflinePack}
-        layers={layers}
-        onToggleLayer={handleToggleLayer}
-        serverStatus={serverStatus}
-        serverError={serverError}
-        isCheckingServer={isCheckingServer}
-        onRefreshServer={checkServer}
-        coords={coords}
-        isSelectingBbox={isSelectingBbox}
-        onStartSelectBbox={handleStartSelectBbox}
-        onCancelSelectBbox={handleCancelSelectBbox}
-        onOpenOfflinePacks={() => setIsOfflinePacksOpen(true)}
+        {/* Wykres profilu wysokości (wyświetlany wyłącznie po rozwinięciu statystyk / profilu) */}
+        {isRouteStatsOpen && analysis && analysis.totalDistanceM > 0 && (
+          <div className="pointer-events-none absolute bottom-3 inset-x-2 md:inset-x-3 md:px-12 flex justify-center z-30">
+            <ElevationChart
+              analysis={analysis}
+              colorMode={routeColorMode}
+              onColorModeChange={setRouteColorMode}
+              hoveredPointIndex={hoveredPointIndex}
+              onHoverPointChange={setHoveredPointIndex}
+              onSelectPoint={handleSelectChartPoint}
+              onClose={handleCloseRouteStats}
+              isDark={isDark}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Interfejs mobilny (< md) */}
+      <MobileChrome
+        routePanelProps={routePanelProps}
+        controlPanelProps={controlPanelProps}
+        isRouteStatsOpen={isRouteStatsOpen}
+        isGpsActive={isGpsActive}
+        onTriggerGps={handleTriggerGps}
+        selectedPlace={selectedPlace}
+        onClosePlace={handleClosePlace}
+        onAddPlaceToRoute={handleAddPlaceToRoute}
+        onSetPlaceAsStart={handleSetPlaceAsStart}
       />
 
-      <RoutePanel
-        isPlanningMode={isPlanningMode}
-        onTogglePlanningMode={() => setIsPlanningMode((prev) => !prev)}
-        profile={profile}
-        onProfileChange={setProfile}
-        waypoints={waypoints}
-        route={route}
-        analysis={analysis}
-        routeColorMode={routeColorMode}
-        onRouteColorModeChange={setRouteColorMode}
-        isRouting={isRouting}
-        routingError={routingError}
-        onRemoveWaypoint={handleRemoveWaypoint}
-        onUndoWaypoint={handleUndoWaypoint}
-        onReverseWaypoints={handleReverseWaypoints}
-        onClearRoute={handleClearRoute}
-        onFitRoute={() => setFitBoundsTrigger((n) => n + 1)}
+      {/* Zintegrowany, zwijany panel boczny po prawej (desktop) */}
+      <DesktopSidebar
+        isOpen={isSidebarOpen}
+        onToggleOpen={() => setIsSidebarOpen((prev) => !prev)}
+        activeTab={sidebarTab}
+        onTabChange={setSidebarTab}
+        routePanelProps={routePanelProps}
+        controlPanelProps={controlPanelProps}
+        selectedPlace={selectedPlace}
+        onClosePlace={handleClosePlace}
+        onAddPlaceToRoute={handleAddPlaceToRoute}
+        onSetPlaceAsStart={handleSetPlaceAsStart}
       />
-
-      {isSelectingBbox && (
-        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 px-4 py-2 rounded-full bg-slate-900/95 border border-emerald-500/60 text-slate-100 text-xs font-medium shadow-xl">
-          <span>Przeciągnij lewym przyciskiem myszy po mapie, aby zaznaczyć region</span>
-          <button
-            type="button"
-            onClick={handleCancelSelectBbox}
-            className="px-2 py-0.5 rounded-full bg-slate-800 hover:bg-slate-700 text-amber-300 transition"
-          >
-            Anuluj
-          </button>
-        </div>
-      )}
 
       {selectedBbox && !isSelectingBbox && (
         <ExportPackModal

@@ -62,3 +62,13 @@ export interface LayerVisibility {
   hillshade: boolean;
   contours: boolean;
 }
+
+export interface SelectedPlace {
+  name: string;
+  kind: string;
+  kindLabel: string;
+  ele?: number | null;
+  lng: number;
+  lat: number;
+  subtitle?: string;
+}

@@ -390,15 +390,66 @@ export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
  * Styl alpejski dla zaimportowanej paczki .mapack (IndexedDB).
  * Korzysta z identycznego wyglądu jak buildLocalPcStyle oraz czcionek z cache PWA.
  */
+const OFFLINE_FONT_STACKS = [
+  'Noto Sans Regular',
+  'Noto Sans Medium',
+  'Noto Sans Italic',
+] as const;
+const OFFLINE_FONT_RANGES = ['0-255', '256-511'] as const;
+
+function isLocalDevOrLanHost(): boolean {
+  const host = window.location.hostname.toLowerCase();
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    host === '[::1]' ||
+    host.endsWith('.local') ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+  );
+}
+
+function getOfflineGlyphsUrl(): string {
+  if (isLocalDevOrLanHost()) {
+    const baseHref = new URL(import.meta.env.BASE_URL || '/', window.location.origin).href.replace(
+      /\/+$/,
+      ''
+    );
+    return `${baseHref}/fonts/{fontstack}/{range}.pbf`;
+  }
+  return VECTOR_GLYPHS_URL;
+}
+
+/**
+ * Pobiera podstawowe zakresy czcionek (w tym polskie znaki), aby Service Worker PWA
+ * zapisał je w cache zanim użytkownik straci zasięg.
+ */
+export async function precacheOfflineFonts(): Promise<void> {
+  if (typeof window === 'undefined' || !navigator.onLine) return;
+  const template = getOfflineGlyphsUrl();
+  const urls: string[] = [];
+
+  for (const stack of OFFLINE_FONT_STACKS) {
+    for (const range of OFFLINE_FONT_RANGES) {
+      urls.push(
+        template.replace('{fontstack}', encodeURIComponent(stack)).replace('{range}', range)
+      );
+    }
+  }
+
+  await Promise.allSettled(urls.map((url) => fetch(url, { mode: 'cors' })));
+}
+
 export function buildOfflinePackStyle(
   packId: string,
   hasBasemap: boolean
 ): StyleSpecification {
-  const origin = window.location.origin;
   const base = structuredClone(buildLocalPcStyle('__offline__.pmtiles'));
 
   base.name = 'EuroMap Alpine Topo (Offline)';
-  base.glyphs = `${origin}/fonts/{fontstack}/{range}.pbf`;
+  base.glyphs = getOfflineGlyphsUrl();
 
   if (hasBasemap) {
     base.sources = {

@@ -344,6 +344,59 @@ export async function importPackFile(
   }
 }
 
+export async function exportOfflinePackFile(
+  id: string,
+  onProgress?: (percent: number) => void
+): Promise<File> {
+  onProgress?.(2);
+  const db = await getDb();
+  const pack = await db.get('packs', id);
+  if (!pack) {
+    throw new Error('Nie znaleziono wskazanej paczki offline w pamięci urządzenia.');
+  }
+
+  const records = await db.getAllFromIndex('files', 'by-pack', id);
+  const zip = new JSZip();
+  let hasManifest = false;
+
+  const total = Math.max(1, records.length);
+  for (let i = 0; i < records.length; i++) {
+    const record = records[i];
+    const entryPath = normalizeEntryPath(record.entryPath);
+    if (!entryPath) continue;
+    if (entryPath === 'manifest.json') {
+      hasManifest = true;
+    }
+    zip.file(entryPath, record.blob, { compression: 'STORE' });
+
+    if (i === records.length - 1 || i % 25 === 0) {
+      onProgress?.(2 + Math.round(((i + 1) / total) * 18));
+    }
+  }
+
+  if (!hasManifest) {
+    zip.file('manifest.json', JSON.stringify(pack.manifest, null, 2), {
+      compression: 'STORE',
+    });
+  }
+
+  onProgress?.(20);
+
+  const blob = await zip.generateAsync(
+    {
+      type: 'blob',
+      compression: 'STORE',
+    },
+    (metadata) => {
+      const mapped = 20 + Math.round((metadata.percent / 100) * 80);
+      onProgress?.(Math.min(100, mapped));
+    }
+  );
+
+  onProgress?.(100);
+  return new File([blob], pack.manifest.fileName, { type: 'application/octet-stream' });
+}
+
 export async function listOfflinePacks(): Promise<OfflinePackMeta[]> {
   const db = await getDb();
   const packs = await db.getAll('packs');

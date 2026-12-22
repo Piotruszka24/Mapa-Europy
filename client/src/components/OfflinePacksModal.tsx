@@ -5,17 +5,20 @@ import {
   Compass,
   HardDrive,
   Loader2,
+  Share2,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import {
   deleteOfflinePack,
+  exportOfflinePackFile,
   importPackFile,
   listOfflinePacks,
   type ImportPackProgress,
   type OfflinePackMeta,
 } from '../services/offlinePackStore';
+import { precacheOfflineFonts } from '../map/styles';
 
 interface OfflinePacksModalProps {
   onClose: () => void;
@@ -40,6 +43,13 @@ function formatDate(iso: string): string {
   });
 }
 
+function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === 'AbortError') ||
+    (err instanceof Error && err.name === 'AbortError')
+  );
+}
+
 export function OfflinePacksModal({
   onClose,
   activePackId = null,
@@ -51,10 +61,12 @@ export function OfflinePacksModal({
   const [isImporting, setIsImporting] = useState(false);
   const [progress, setProgress] = useState<ImportPackProgress | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [sharingState, setSharingState] = useState<{ id: string; percent: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const isBusy = isImporting || deletingId !== null || sharingState !== null;
 
   const loadPacks = useCallback(async () => {
     setIsLoading(true);
@@ -77,7 +89,7 @@ export function OfflinePacksModal({
   }, [loadPacks]);
 
   const handlePickFile = () => {
-    if (isImporting) return;
+    if (isBusy) return;
     fileInputRef.current?.click();
   };
 
@@ -101,6 +113,11 @@ export function OfflinePacksModal({
         `Zaimportowano paczkę „${imported.manifest.name}” (${formatSizeMB(imported.sizeBytes)}).`
       );
       onPacksChanged?.();
+
+      // Zapisz podstawowe zakresy czcionek w cache PWA (gdy jest internet), aby napisy działały offline
+      if (navigator.onLine) {
+        void precacheOfflineFonts();
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Nie udało się zaimportować paczki.');
     } finally {
@@ -109,7 +126,61 @@ export function OfflinePacksModal({
     }
   };
 
+  const handleShare = async (pack: OfflinePackMeta) => {
+    if (isBusy) return;
+
+    setSharingState({ id: pack.id, percent: 0 });
+    setError(null);
+    setSuccessMessage(null);
+
+    try {
+      const file = await exportOfflinePackFile(pack.id, (percent) => {
+        setSharingState({ id: pack.id, percent: Math.max(0, Math.min(100, Math.round(percent))) });
+      });
+
+      const canNativeShare =
+        typeof navigator !== 'undefined' &&
+        typeof navigator.share === 'function' &&
+        typeof navigator.canShare === 'function' &&
+        navigator.canShare({ files: [file] });
+
+      if (canNativeShare) {
+        try {
+          await navigator.share({
+            files: [file],
+            title: pack.manifest.name,
+            text: 'Paczka mapy offline EuroMap',
+          });
+          setSuccessMessage(`Udostępniono paczkę „${pack.manifest.name}”.`);
+        } catch (shareErr) {
+          if (!isAbortError(shareErr)) {
+            throw shareErr;
+          }
+        }
+      } else {
+        const objectUrl = URL.createObjectURL(file);
+        const link = document.createElement('a');
+        link.href = objectUrl;
+        link.download = file.name;
+        link.style.display = 'none';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
+
+        setSuccessMessage(
+          `Zapisano plik „${file.name}” — możesz go teraz przesłać znajomemu ręcznie.`
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Nie udało się przygotować paczki do wysłania.');
+    } finally {
+      setSharingState(null);
+    }
+  };
+
   const handleDelete = async (pack: OfflinePackMeta) => {
+    if (isBusy) return;
     const confirmed = window.confirm(
       `Usunąć paczkę offline „${pack.manifest.name}” (${formatSizeMB(pack.sizeBytes)}) z pamięci urządzenia?`
     );
@@ -154,7 +225,7 @@ export function OfflinePacksModal({
           <button
             type="button"
             onClick={onClose}
-            disabled={isImporting}
+            disabled={isImporting || sharingState !== null}
             className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 transition disabled:opacity-40"
             aria-label="Zamknij"
           >
@@ -171,13 +242,13 @@ export function OfflinePacksModal({
               type="file"
               accept=".mapack,.zip,application/zip,application/octet-stream"
               onChange={(e) => void handleFileChange(e)}
-              disabled={isImporting}
+              disabled={isBusy}
               className="hidden"
             />
             <button
               type="button"
               onClick={handlePickFile}
-              disabled={isImporting}
+              disabled={isBusy}
               className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white shadow transition disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {isImporting ? (
@@ -248,6 +319,7 @@ export function OfflinePacksModal({
               {packs.map((pack) => {
                 const { manifest } = pack;
                 const isDeleting = deletingId === pack.id;
+                const isSharing = sharingState?.id === pack.id;
                 const isActive = activePackId === pack.id;
                 const demCount = manifest.layers.demTiles?.count ?? 0;
                 const hsCount = manifest.layers.hillshadeTiles?.count ?? 0;
@@ -278,12 +350,12 @@ export function OfflinePacksModal({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                         {onSelectPack && (
                           <button
                             type="button"
                             onClick={() => onSelectPack(pack.id)}
-                            disabled={isImporting || isDeleting}
+                            disabled={isBusy}
                             className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition disabled:opacity-40 ${
                               isActive
                                 ? 'bg-emerald-600 border-emerald-600 text-white dark:border-emerald-500'
@@ -297,8 +369,28 @@ export function OfflinePacksModal({
 
                         <button
                           type="button"
+                          onClick={() => void handleShare(pack)}
+                          disabled={isBusy}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border bg-white border-slate-200 text-slate-700 hover:bg-slate-100 dark:bg-slate-900 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 transition disabled:opacity-40"
+                          title={`Udostępnij lub zapisz ${manifest.fileName}`}
+                        >
+                          {isSharing ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span className="font-mono">{sharingState.percent}%</span>
+                            </>
+                          ) : (
+                            <>
+                              <Share2 className="w-3.5 h-3.5" />
+                              Udostępnij
+                            </>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
                           onClick={() => void handleDelete(pack)}
-                          disabled={isImporting || isDeleting}
+                          disabled={isBusy}
                           className="p-1.5 rounded-lg bg-white border border-slate-200 text-rose-600 hover:bg-rose-50 hover:border-rose-300 dark:bg-slate-900 dark:border-slate-700 dark:text-rose-300 dark:hover:bg-rose-500/20 dark:hover:border-rose-500/40 transition disabled:opacity-40"
                           title={`Usuń ${manifest.name}`}
                           aria-label={`Usuń ${manifest.name}`}
@@ -342,7 +434,7 @@ export function OfflinePacksModal({
           <button
             type="button"
             onClick={onClose}
-            disabled={isImporting}
+            disabled={isImporting || sharingState !== null}
             className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition disabled:opacity-40"
           >
             Zamknij

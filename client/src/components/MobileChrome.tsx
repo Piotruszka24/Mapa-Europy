@@ -149,7 +149,13 @@ export function MobileChrome({
       setOverlaySheet('none');
       controlPanelProps.onStartSelectBbox();
     },
+    onOpenShareApp: () => {
+      setOverlaySheet('none');
+      controlPanelProps.onOpenShareApp();
+    },
+
   };
+
 
   const canUseLocalPc = Boolean(controlPanelProps.serverStatus?.hasLocalBasemap);
   const hasOfflineVectorTrails = Boolean(

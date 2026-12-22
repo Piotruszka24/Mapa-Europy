@@ -11,6 +11,7 @@ import {
   HardDrive,
   Waves,
   Smartphone,
+  Share2,
   Sun,
   Moon,
 } from 'lucide-react';
@@ -33,6 +34,7 @@ export interface ControlPanelProps {
   onStartSelectBbox: () => void;
   onCancelSelectBbox: () => void;
   onOpenOfflinePacks: () => void;
+  onOpenShareApp: () => void;
   theme: ThemeMode;
   onSetTheme: (theme: ThemeMode) => void;
   embedded?: boolean;
@@ -53,12 +55,14 @@ export function ControlPanel({
   onStartSelectBbox,
   onCancelSelectBbox,
   onOpenOfflinePacks,
+  onOpenShareApp,
   theme,
   onSetTheme,
   embedded = false,
 }: ControlPanelProps) {
   const [expanded, setExpanded] = useState(true);
 
+  const isStandalonePwa = Boolean(serverError?.startsWith('Tryb samodzielny'));
   const canUseLocalPc = Boolean(serverStatus?.hasLocalBasemap);
   const valhallaLocal = serverStatus?.valhalla?.mode === 'local';
   const hasTopoHd = Boolean(
@@ -83,11 +87,21 @@ export function ControlPanel({
           <div className="flex items-center gap-2 text-xs font-medium text-slate-800 dark:text-slate-100">
             <span
               className={`w-2 h-2 rounded-full ${
-                serverStatus ? 'bg-emerald-500 dark:bg-emerald-400' : 'bg-amber-500 dark:bg-amber-400'
+                serverStatus
+                  ? 'bg-emerald-500 dark:bg-emerald-400'
+                  : isStandalonePwa
+                    ? 'bg-slate-400 dark:bg-slate-500'
+                    : 'bg-amber-500 dark:bg-amber-400'
               }`}
             />
-            <span>{serverStatus ? 'Serwer PC połączony' : 'Brak połączenia z PC Hub'}</span>
-          </div>
+            <span>
+              {serverStatus
+                ? 'Serwer PC połączony'
+                : isStandalonePwa
+                  ? 'Tryb samodzielny PWA'
+                  : 'Brak połączenia z PC Hub'}
+            </span>
+             </div>
           <button
             type="button"
             onClick={onRefreshServer}
@@ -100,7 +114,13 @@ export function ControlPanel({
         </div>
 
         {serverError && (
-          <p className="text-[11px] text-amber-700 dark:text-amber-300/90 leading-snug">
+          <p
+            className={`text-[11px] leading-snug ${
+              isStandalonePwa
+                ? 'text-slate-600 dark:text-slate-300'
+                : 'text-amber-700 dark:text-amber-300/90'
+            }`}
+          >
             {serverError}
           </p>
         )}
@@ -341,6 +361,16 @@ export function ControlPanel({
           <Smartphone className="w-4 h-4" />
           {isSelectingBbox ? 'Anuluj zaznaczanie obszaru' : 'Eksportuj na telefon (.mapack)'}
         </button>
+
+        <button
+          type="button"
+          onClick={onOpenShareApp}
+          className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium transition"
+        >
+          <Share2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+          Udostępnij aplikację (QR)
+        </button>
+
       </div>
 
       {/* Motyw interfejsu */}

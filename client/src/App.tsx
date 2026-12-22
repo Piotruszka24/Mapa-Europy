@@ -3,6 +3,7 @@ import { Mountain, Map as MapIcon } from 'lucide-react';
 import { MapView } from './components/MapView';
 import { ExportPackModal } from './components/ExportPackModal';
 import { OfflinePacksModal } from './components/OfflinePacksModal';
+import { ShareAppModal } from './components/ShareAppModal';
 import { DesktopSidebar, type SidebarTab } from './components/DesktopSidebar';
 import { MobileChrome } from './components/MobileChrome';
 import { ElevationChart } from './components/ElevationChart';
@@ -23,6 +24,25 @@ import type { RouteData, RoutingProfile, Waypoint } from './types/route';
 import type { AnalyzedRoutePoint, RouteColorMode } from './types/analysis';
 
 const ACTIVE_OFFLINE_PACK_KEY = 'euromap:activeOfflinePackId';
+const LAST_SOURCE_MODE_KEY = 'euromap:lastSourceMode';
+
+function saveLastSourceMode(mode: MapSourceMode): void {
+  try {
+    localStorage.setItem(LAST_SOURCE_MODE_KEY, mode);
+  } catch {
+    // Ignoruj błąd zapisu (np. tryb prywatny)
+  }
+}
+
+function isStandaloneHttpsOrigin(): boolean {
+  if (typeof window === 'undefined') return false;
+  const { protocol, hostname } = window.location;
+  const host = hostname.toLowerCase();
+  const isLocal =
+    host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  return protocol === 'https:' && !isLocal;
+}
+
 
 function createWaypointId(): string {
   return `wp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -77,6 +97,7 @@ export default function App() {
   const [isSelectingBbox, setIsSelectingBbox] = useState(false);
   const [selectedBbox, setSelectedBbox] = useState<[number, number, number, number] | null>(null);
   const [isOfflinePacksOpen, setIsOfflinePacksOpen] = useState(false);
+  const [isShareAppOpen, setIsShareAppOpen] = useState(false);
   const [activeOfflinePack, setActiveOfflinePack] = useState<OfflinePackMeta | null>(null);
 
   const gpsTriggerRef = useRef<(() => boolean) | null>(null);
@@ -95,6 +116,11 @@ export default function App() {
       .then((pack) => {
         if (pack) {
           setActiveOfflinePack(pack);
+                    const lastMode = localStorage.getItem(LAST_SOURCE_MODE_KEY);
+          if (!navigator.onLine || lastMode === 'offline') {
+            setSourceMode('offline');
+          }
+
         } else {
           localStorage.removeItem(ACTIVE_OFFLINE_PACK_KEY);
         }
@@ -118,12 +144,13 @@ export default function App() {
     setIsSelectingBbox(false);
   };
 
-  const handleSelectOfflinePack = useCallback(async (packId: string) => {
+    const handleSelectOfflinePack = useCallback(async (packId: string) => {
     const pack = await getOfflinePack(packId);
     if (!pack) return;
     setActiveOfflinePack(pack);
     localStorage.setItem(ACTIVE_OFFLINE_PACK_KEY, pack.id);
     setSourceMode('offline');
+    saveLastSourceMode('offline');
     setIsOfflinePacksOpen(false);
   }, []);
 
@@ -133,7 +160,13 @@ export default function App() {
     if (!stillExists) {
       setActiveOfflinePack(null);
       localStorage.removeItem(ACTIVE_OFFLINE_PACK_KEY);
-      setSourceMode((prev) => (prev === 'offline' ? 'online' : prev));
+      setSourceMode((prev) => {
+        if (prev === 'offline') {
+          saveLastSourceMode('online');
+          return 'online';
+        }
+        return prev;
+      });
     }
   }, [activeOfflinePack]);
 
@@ -144,8 +177,11 @@ export default function App() {
         return;
       }
       setSourceMode(nextMode);
+      if (nextMode !== 'pc-local' || Boolean(serverStatus)) {
+        saveLastSourceMode(nextMode);
+      }
     },
-    [activeOfflinePack]
+    [activeOfflinePack, serverStatus]
   );
 
   const analysis = useMemo(() => (route ? analyzeRoute(route) : null), [route]);
@@ -160,7 +196,16 @@ export default function App() {
     setHoveredPointIndex(null);
   }, [route]);
 
-  const checkServer = useCallback(async () => {
+    const checkServer = useCallback(async () => {
+    if (isStandaloneHttpsOrigin()) {
+      setServerStatus(null);
+      setServerError(
+        'Tryb samodzielny PWA (HTTPS). Generowanie nowych paczek .mapack odbywa się na komputerze.'
+      );
+      setIsCheckingServer(false);
+      return;
+    }
+
     setIsCheckingServer(true);
     setServerError(null);
     try {
@@ -173,6 +218,7 @@ export default function App() {
       setIsCheckingServer(false);
     }
   }, []);
+
 
   useEffect(() => {
     void checkServer();
@@ -395,6 +441,7 @@ export default function App() {
     onStartSelectBbox: handleStartSelectBbox,
     onCancelSelectBbox: handleCancelSelectBbox,
     onOpenOfflinePacks: () => setIsOfflinePacksOpen(true),
+    onOpenShareApp: () => setIsShareAppOpen(true),
     theme,
     onSetTheme: setTheme,
   };
@@ -546,6 +593,9 @@ export default function App() {
           onPacksChanged={() => void handleOfflinePacksChanged()}
         />
       )}
+
+      {isShareAppOpen && <ShareAppModal onClose={() => setIsShareAppOpen(false)} />}
+
     </main>
   );
 }

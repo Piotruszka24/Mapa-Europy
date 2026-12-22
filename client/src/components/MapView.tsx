@@ -9,13 +9,13 @@ import type {
 } from '../types/map';
 import type { RouteData, Waypoint } from '../types/route';
 import type { AnalyzedRoutePoint, RouteAnalysis, RouteColorMode } from '../types/analysis';
-import type { OfflinePackMeta } from '../services/offlinePackStore';
+import { getCombinedBbox, type OfflinePackMeta } from '../services/offlinePackStore';
 import {
   buildLocalPcStyle,
   buildOfflinePackStyle,
+  buildOnlineAlpineStyle,
   DETAIL_ZOOM_THRESHOLD,
   getActiveDemConfig,
-  ONLINE_BASEMAP_STYLE_URL,
   ONLINE_OUTDOOR_HD_TILE_URL,
   ONLINE_TRAILS_TILE_URL,
   OVERLAY_IDS,
@@ -24,7 +24,8 @@ import { getContourProtocolUrl, initMapProtocols } from '../map/protocols';
 import {
   ensureOfflineProtocol,
   getOfflineResourceUrl,
-  registerOfflinePMTiles,
+  OFFLINE_MERGED_PACK_ID,
+  setActiveOfflinePacks,
 } from '../map/offlineProtocol';
 import { registerTopoIcons, TOPO_ICON_IDS, TOPO_PATTERN_IDS } from '../map/icons';
 import { getServerBaseUrl } from '../services/serverApi';
@@ -33,7 +34,8 @@ interface MapViewProps {
   sourceMode: MapSourceMode;
   detailMode: ZoomDetailMode;
   serverStatus: ServerStatus | null;
-  activeOfflinePack: OfflinePackMeta | null;
+  activeOfflinePacks: OfflinePackMeta[];
+  offlineFocusRequest?: { packId: string; seq: number } | null;
   layers: LayerVisibility;
   isPlanningMode: boolean;
   waypoints: Waypoint[];
@@ -56,7 +58,6 @@ interface MapViewProps {
   onGpsActiveChange?: (active: boolean) => void;
   selectedPlace: SelectedPlace | null;
   onSelectPlace: (place: SelectedPlace) => void;
-
 }
 
 const INITIAL_CENTER: [number, number] = [19.95, 49.25];
@@ -86,6 +87,9 @@ const POI_INTERACTIVE_LAYERS = [
   OVERLAY_IDS.topoWaterLabelLayer,
   OVERLAY_IDS.topoGlacierLabelLayer,
   'labels-places',
+  'online-labels-peaks',
+  'online-labels-water',
+  'online-labels-places',
 ] as const;
 
 function getExistingPoiLayers(map: maplibregl.Map): string[] {
@@ -107,13 +111,14 @@ function parseElevation(raw: unknown): number | null {
 }
 
 function getPlaceKindLabel(kind: string, layerId: string): string {
-  if (layerId === 'labels-places') return 'Miejscowość';
+  if (layerId === 'labels-places' || layerId === 'online-labels-places') return 'Miejscowość';
   switch (kind) {
     case 'peak':
     case 'volcano':
       return 'Szczyt';
     case 'hut':
     case 'alpine_hut':
+    case 'wilderness_hut':
       return 'Schronisko';
     case 'pass':
     case 'saddle':
@@ -123,6 +128,7 @@ function getPlaceKindLabel(kind: string, layerId: string): string {
     case 'water':
     case 'lake':
     case 'pond':
+    case 'reservoir':
       return 'Jezioro/Staw';
     case 'glacier':
       return 'Lodowiec';
@@ -131,12 +137,27 @@ function getPlaceKindLabel(kind: string, layerId: string): string {
     case 'village':
     case 'hamlet':
     case 'suburb':
+    case 'quarter':
+    case 'neighbourhood':
+    case 'isolated_dwelling':
     case 'locality':
     case 'place':
       return 'Miejscowość';
     default:
       return 'Punkt na mapie';
   }
+}
+
+function normalizePlaceKind(raw: string, layerId: string): string {
+  const k = raw.toLowerCase();
+  if (k === 'quarter' || k === 'neighbourhood' || k === 'isolated_dwelling') return 'place';
+  if (k === 'reservoir') return 'water';
+  if (k === 'wilderness_hut') return 'hut';
+  if (k) return k;
+  if (layerId === 'labels-places' || layerId === 'online-labels-places') return 'place';
+  if (layerId === 'online-labels-peaks') return 'peak';
+  if (layerId === 'online-labels-water') return 'water';
+  return 'point';
 }
 
 function featureToSelectedPlace(
@@ -146,12 +167,15 @@ function featureToSelectedPlace(
   const props = (feature.properties ?? {}) as Record<string, unknown>;
   const namePl = typeof props['name:pl'] === 'string' ? props['name:pl'].trim() : '';
   const nameRaw = typeof props.name === 'string' ? props.name.trim() : '';
-  const name = namePl || nameRaw;
+  const nameLatin = typeof props['name:latin'] === 'string' ? props['name:latin'].trim() : '';
+  const name = namePl || nameRaw || nameLatin;
   if (!name) return null;
 
   const layerId = feature.layer?.id ?? '';
   const rawKind = typeof props.kind === 'string' ? props.kind.trim() : '';
-  const kind = rawKind || (layerId === 'labels-places' ? 'place' : 'point');
+  const rawSubclass = typeof props.subclass === 'string' ? props.subclass.trim() : '';
+  const rawClass = typeof props.class === 'string' ? props.class.trim() : '';
+  const kind = normalizePlaceKind(rawKind || rawSubclass || rawClass, layerId);
   const ele = parseElevation(props.ele);
 
   let lng = fallbackLngLat.lng;
@@ -190,7 +214,6 @@ function createSelectedPlacePinElement(name: string): HTMLDivElement {
   return el;
 }
 
-
 const EMPTY_FEATURE_COLLECTION: GeoJSON.FeatureCollection = {
   type: 'FeatureCollection',
   features: [],
@@ -202,16 +225,20 @@ const BBOX_IDS = {
   lineLayer: 'euromap-bbox-line',
 } as const;
 
-function hasOfflineGeojson(pack: OfflinePackMeta | null, fileName: string): boolean {
-  if (!pack) return false;
-  return pack.manifest.layers.geojson.some((entry) => entry.endsWith(fileName));
+function hasOfflineGeojson(packs: OfflinePackMeta[], fileName: string): boolean {
+  const lower = fileName.toLowerCase();
+  return packs.some((pack) =>
+    pack.manifest.layers.geojson.some((entry) =>
+      entry.replace(/\\/g, '/').toLowerCase().endsWith(lower)
+    )
+  );
 }
 
-function getOfflineGeojsonPath(pack: OfflinePackMeta, fileName: string): string {
-  return (
-    pack.manifest.layers.geojson.find((entry) => entry.endsWith(fileName)) ??
-    `geojson/${fileName}`
-  );
+function getOfflineMergedKey(packs: OfflinePackMeta[]): string {
+  return packs
+    .map((p) => p.id)
+    .sort()
+    .join(',');
 }
 
 function bboxToFeatureCollection(
@@ -436,7 +463,8 @@ export function MapView({
   sourceMode,
   detailMode,
   serverStatus,
-  activeOfflinePack,
+  activeOfflinePacks,
+  offlineFocusRequest,
   layers,
   isPlanningMode,
   waypoints,
@@ -459,7 +487,6 @@ export function MapView({
   selectedPlace,
   onSelectPlace,
   onGpsActiveChange,
-
 }: MapViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -478,7 +505,7 @@ export function MapView({
   const isFirstStyleRun = useRef(true);
   const lastStyleKeyRef = useRef<string>('online');
   const lastDetailZoomState = useRef<boolean | null>(null);
-  const lastFittedPackIdRef = useRef<string | null>(null);
+  const lastHandledFocusSeqRef = useRef(0);
   const selectedPlaceMarkerRef = useRef<maplibregl.Marker | null>(null);
   const waypointsRef = useRef<Waypoint[]>(waypoints);
   const onSelectPlaceRef = useRef(onSelectPlace);
@@ -495,7 +522,7 @@ export function MapView({
   const layersRef = useRef<LayerVisibility>(layers);
   const detailModeRef = useRef<ZoomDetailMode>(detailMode);
   const serverStatusRef = useRef<ServerStatus | null>(serverStatus);
-  const activeOfflinePackRef = useRef<OfflinePackMeta | null>(activeOfflinePack);
+  const activeOfflinePacksRef = useRef<OfflinePackMeta[]>(activeOfflinePacks);
   const isPlanningModeRef = useRef(isPlanningMode);
   const isSelectingBboxRef = useRef(isSelectingBbox);
   const selectedBboxRef = useRef(selectedBbox);
@@ -516,7 +543,7 @@ export function MapView({
   layersRef.current = layers;
   detailModeRef.current = detailMode;
   serverStatusRef.current = serverStatus;
-  activeOfflinePackRef.current = activeOfflinePack;
+  activeOfflinePacksRef.current = activeOfflinePacks;
   isPlanningModeRef.current = isPlanningMode;
   isSelectingBboxRef.current = isSelectingBbox;
   selectedBboxRef.current = selectedBbox;
@@ -621,11 +648,12 @@ export function MapView({
   }, []);
 
   const ensureTopoAidLayers = useCallback((map: maplibregl.Map, beforeId?: string) => {
-    const offlinePack =
-      sourceModeRef.current === 'offline' ? activeOfflinePackRef.current : null;
+    const offlinePacks = sourceModeRef.current === 'offline' ? activeOfflinePacksRef.current : [];
+    const isOffline = offlinePacks.length > 0;
+    const versionKey = isOffline ? getOfflineMergedKey(offlinePacks) : undefined;
     const baseUrl = getServerBaseUrl();
-    const aidsDataUrl = offlinePack
-      ? getOfflineResourceUrl(offlinePack.id, getOfflineGeojsonPath(offlinePack, 'topo-aids.geojson'))
+    const aidsDataUrl = isOffline
+      ? getOfflineResourceUrl(OFFLINE_MERGED_PACK_ID, 'geojson/topo-aids.geojson', versionKey)
       : `${baseUrl}/api/topo-aids`;
 
     if (!map.getSource(OVERLAY_IDS.topoAidsSource)) {
@@ -814,18 +842,17 @@ export function MapView({
   }, []);
 
   const ensureTopoPoiLayers = useCallback((map: maplibregl.Map) => {
-    const offlinePack =
-      sourceModeRef.current === 'offline' ? activeOfflinePackRef.current : null;
+    const offlinePacks = sourceModeRef.current === 'offline' ? activeOfflinePacksRef.current : [];
+    const isOffline = offlinePacks.length > 0;
+    const versionKey = isOffline ? getOfflineMergedKey(offlinePacks) : undefined;
     const baseUrl = getServerBaseUrl();
-    const isProtomapsFont =
-      sourceModeRef.current === 'pc-local' || sourceModeRef.current === 'offline';
 
-    // Protomaps (oraz lokalne/PWA czcionki) udostępniają Regular/Medium/Italic, a OpenFreeMap Bold
-    const fontStrong: string[] = [isProtomapsFont ? 'Noto Sans Medium' : 'Noto Sans Bold'];
+    // Wszystkie tryby (Online, Lokalny PC, Offline) używają zestawu Noto Sans Regular/Medium/Italic
+    const fontStrong: string[] = ['Noto Sans Medium'];
     const fontItalic: string[] = ['Noto Sans Italic'];
 
-    const poisDataUrl = offlinePack
-      ? getOfflineResourceUrl(offlinePack.id, getOfflineGeojsonPath(offlinePack, 'topo-pois.geojson'))
+    const poisDataUrl = isOffline
+      ? getOfflineResourceUrl(OFFLINE_MERGED_PACK_ID, 'geojson/topo-pois.geojson', versionKey)
       : `${baseUrl}/api/pois`;
 
     if (!map.getSource(OVERLAY_IDS.topoPoisSource)) {
@@ -1051,9 +1078,11 @@ export function MapView({
       const currentLayers = layersRef.current;
       const currentDetailMode = detailModeRef.current;
       const status = serverStatusRef.current;
-      const offlinePack = currentSourceMode === 'offline' ? activeOfflinePackRef.current : null;
+      const offlinePacks = currentSourceMode === 'offline' ? activeOfflinePacksRef.current : [];
+      const isOffline = offlinePacks.length > 0;
+      const offlineVersionKey = isOffline ? getOfflineMergedKey(offlinePacks) : undefined;
       const baseUrl = getServerBaseUrl();
-      const demConfig = getActiveDemConfig(status, currentSourceMode, offlinePack);
+      const demConfig = getActiveDemConfig(status, currentSourceMode, offlinePacks);
 
       // Rejestracja ikon, plakietek VF i bezszwowych faktur HiDPI (256×256 @2x)
       registerTopoIcons(map);
@@ -1067,10 +1096,11 @@ export function MapView({
           : firstSymbolLayerId;
 
       // 1. Pokrycie alpejskie (hale, kosodrzewina, gołe skały, piargi, lodowce) – POD wodą i hillshade
-      const terrainDataUrl = offlinePack
+      const terrainDataUrl = isOffline
         ? getOfflineResourceUrl(
-            offlinePack.id,
-            getOfflineGeojsonPath(offlinePack, 'topo-terrain.geojson')
+            OFFLINE_MERGED_PACK_ID,
+            'geojson/topo-terrain.geojson',
+            offlineVersionKey
           )
         : `${baseUrl}/api/topo-terrain`;
 
@@ -1189,14 +1219,17 @@ export function MapView({
 
       // 2. Cieniowanie terenu – NAD fakturami, POD wodą
       const localHillshadeFile = status?.detected.hillshade ?? null;
-      const offlineHillshadeMeta = offlinePack?.manifest.layers.hillshadeTiles ?? null;
-      const useOfflineHillshade = Boolean(offlinePack && offlineHillshadeMeta);
+      const offlineHillshadePacks = offlinePacks.filter((p) =>
+        Boolean(p.manifest.layers.hillshadeTiles)
+      );
+      const useOfflineHillshade = offlineHillshadePacks.length > 0;
       const usePmtilesHillshade = Boolean(localHillshadeFile && currentSourceMode === 'pc-local');
       const useHgtHillshade = Boolean(
         !localHillshadeFile && status?.hasLocalHgt && currentSourceMode === 'pc-local'
       );
       const useLocalHillshade = useOfflineHillshade || usePmtilesHillshade || useHgtHillshade;
-      const hasDemSource = !offlinePack || Boolean(offlinePack.manifest.layers.demTiles);
+      const hasDemSource =
+        !isOffline || offlinePacks.some((p) => Boolean(p.manifest.layers.demTiles));
 
       if (hasDemSource) {
         if (!map.getSource(OVERLAY_IDS.demSource)) {
@@ -1222,7 +1255,7 @@ export function MapView({
               },
               paint: {
                 'hillshade-illumination-direction': 315,
-                'hillshade-exaggeration': demConfig.isLocal ? 0.38 : 0.26,
+                'hillshade-exaggeration': demConfig.isLocal ? 0.38 : 0.36,
                 'hillshade-shadow-color': '#5a6778',
                 'hillshade-highlight-color': '#fffef9',
                 'hillshade-accent-color': '#8592a1',
@@ -1235,19 +1268,29 @@ export function MapView({
 
       if (useLocalHillshade) {
         if (!map.getSource(OVERLAY_IDS.localHillshadeSource)) {
-          if (useOfflineHillshade && offlinePack && offlineHillshadeMeta) {
+          if (useOfflineHillshade) {
+            const hsMinZoom = Math.min(
+              ...offlineHillshadePacks.map((p) => p.manifest.layers.hillshadeTiles!.minZoom)
+            );
+            const hsMaxZoom = Math.max(
+              ...offlineHillshadePacks.map((p) => p.manifest.layers.hillshadeTiles!.maxZoom)
+            );
+            const hsBounds = getCombinedBbox(offlineHillshadePacks) ?? undefined;
+            const hsVersionKey = getOfflineMergedKey(offlineHillshadePacks);
+
             map.addSource(OVERLAY_IDS.localHillshadeSource, {
               type: 'raster',
               tiles: [
                 getOfflineResourceUrl(
-                  offlinePack.id,
-                  offlineHillshadeMeta.pathTemplate || 'tiles/hillshade/{z}/{x}/{y}.png'
+                  OFFLINE_MERGED_PACK_ID,
+                  'tiles/hillshade/{z}/{x}/{y}.png',
+                  hsVersionKey
                 ),
               ],
               tileSize: 256,
-              minzoom: offlineHillshadeMeta.minZoom,
-              maxzoom: offlineHillshadeMeta.maxZoom,
-              bounds: offlinePack.manifest.bbox,
+              minzoom: hsMinZoom,
+              maxzoom: hsMaxZoom,
+              ...(hsBounds ? { bounds: hsBounds } : {}),
             });
           } else if (usePmtilesHillshade && localHillshadeFile) {
             map.addSource(OVERLAY_IDS.localHillshadeSource, {
@@ -1286,7 +1329,7 @@ export function MapView({
       }
 
       // 3. Delikatne warstwice wektorowe (maplibre-contour używa fetch() w Workerze, więc pomijamy dla offlinepack://)
-      if (!offlinePack) {
+      if (!isOffline) {
         if (!map.getSource(OVERLAY_IDS.contourSource)) {
           const contourUrl = getContourProtocolUrl(demConfig.tileUrl, demConfig.maxzoom);
           map.addSource(OVERLAY_IDS.contourSource, {
@@ -1399,13 +1442,14 @@ export function MapView({
       // 5. Szlaki turystyczne
       const useVectorTrails = Boolean(
         (status?.hasLocalVectorTrails && currentSourceMode === 'pc-local') ||
-          (offlinePack && hasOfflineGeojson(offlinePack, 'topo-trails.geojson'))
+          (isOffline && hasOfflineGeojson(offlinePacks, 'topo-trails.geojson'))
       );
 
-      const trailsDataUrl = offlinePack
+      const trailsDataUrl = isOffline
         ? getOfflineResourceUrl(
-            offlinePack.id,
-            getOfflineGeojsonPath(offlinePack, 'topo-trails.geojson')
+            OFFLINE_MERGED_PACK_ID,
+            'geojson/topo-trails.geojson',
+            offlineVersionKey
           )
         : `${baseUrl}/api/topo-trails`;
 
@@ -1496,7 +1540,7 @@ export function MapView({
         );
       }
 
-      if (!offlinePack) {
+      if (!isOffline) {
         if (!map.getSource(OVERLAY_IDS.trailsSource)) {
           const localTrailsFile = status?.detected.trails;
           const trailsSourceConfig: maplibregl.RasterSourceSpecification = localTrailsFile
@@ -1541,7 +1585,7 @@ export function MapView({
       ensureTopoPoiLayers(map);
 
       // 8. Opcjonalna warstwa Góry HD (tylko poza trybem offline)
-      if (!offlinePack) {
+      if (!isOffline) {
         if (!map.getSource(OVERLAY_IDS.outdoorHdSource)) {
           map.addSource(OVERLAY_IDS.outdoorHdSource, {
             type: 'raster',
@@ -1575,20 +1619,16 @@ export function MapView({
     [ensureRouteLayers, ensureBboxLayers, ensureTopoAidLayers, ensureTopoPoiLayers]
   );
 
-    const flushPendingOfflineFitBounds = useCallback((map: maplibregl.Map) => {
+  const flushPendingOfflineFitBounds = useCallback((map: maplibregl.Map) => {
     const pending = pendingOfflineFitBoundsRef.current;
     if (!pending) return;
 
-    if (
-      sourceModeRef.current !== 'offline' ||
-      activeOfflinePackRef.current?.id !== pending.packId
-    ) {
+    if (sourceModeRef.current !== 'offline' || activeOfflinePacksRef.current.length === 0) {
       pendingOfflineFitBoundsRef.current = null;
       return;
     }
 
     pendingOfflineFitBoundsRef.current = null;
-    lastFittedPackIdRef.current = pending.packId;
 
     const [w, s, e, n] = pending.bbox;
     map.fitBounds(
@@ -1604,7 +1644,6 @@ export function MapView({
     );
   }, []);
 
-
   // Inicjalizacja instancji MapLibre
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -1614,14 +1653,14 @@ export function MapView({
 
     const map = new maplibregl.Map({
       container: containerRef.current,
-      style: ONLINE_BASEMAP_STYLE_URL,
+      style: buildOnlineAlpineStyle(),
       center: INITIAL_CENTER,
       zoom: INITIAL_ZOOM,
       maxPitch: 60,
       attributionControl: { compact: true },
     });
 
-        const geolocateControl = new maplibregl.GeolocateControl({
+    const geolocateControl = new maplibregl.GeolocateControl({
       positionOptions: {
         enableHighAccuracy: true,
         timeout: 15_000,
@@ -1647,7 +1686,7 @@ export function MapView({
     map.on('load', handleStyleReady);
     map.on('style.load', handleStyleReady);
 
-        // Gest przytrzymania (long-press 500 ms) na urządzeniach dotykowych
+    // Gest przytrzymania (long-press 500 ms) na urządzeniach dotykowych
     const canvas = map.getCanvas();
     let longPressTimer: number | null = null;
     let longPressTriggered = false;
@@ -1718,7 +1757,7 @@ export function MapView({
       }
     };
 
-      const mapContainer = map.getContainer();
+    const mapContainer = map.getContainer();
     let isTouchActive = false;
 
     const handleContainerTouchStart = () => {
@@ -1784,7 +1823,6 @@ export function MapView({
       });
     };
 
-
     map.on('click', (e) => {
       const now = Date.now();
       if (
@@ -1830,7 +1868,6 @@ export function MapView({
       if (!isPlanningModeRef.current) return;
       onAddWaypointRef.current({ lng: e.lngLat.lng, lat: e.lngLat.lat });
     });
-
 
     // Synchronizacja Mapa -> Wykres
     map.on('mousemove', ROUTE_IDS.hitLayer, (e) => {
@@ -1909,7 +1946,7 @@ export function MapView({
       });
     }
 
-        // Kursor pointer po najechaniu na klikalne szczyty, schroniska, przełęcze i miejscowości
+    // Kursor pointer po najechaniu na klikalne szczyty, schroniska, przełęcze i miejscowości
     for (const layerId of POI_INTERACTIVE_LAYERS) {
       map.on('mouseenter', layerId, () => {
         if (isSelectingBboxRef.current) return;
@@ -1928,7 +1965,6 @@ export function MapView({
           isPlanningModeRef.current || isSelectingBboxRef.current ? 'crosshair' : '';
       });
     }
-
 
     const syncDetailZoomState = () => {
       const available = map.getZoom() >= DETAIL_ZOOM_THRESHOLD;
@@ -1971,7 +2007,7 @@ export function MapView({
       lastStyleKeyRef.current = 'online';
       lastDetailZoomState.current = null;
       lastMapHoverIdxRef.current = null;
-      lastFittedPackIdRef.current = null;
+      lastHandledFocusSeqRef.current = 0;
       pendingOfflineFitBoundsRef.current = null;
       selectedPlaceMarkerRef.current?.remove();
       selectedPlaceMarkerRef.current = null;
@@ -1979,7 +2015,7 @@ export function MapView({
     };
   }, [applyOverlays, flushPendingOfflineFitBounds]);
 
-    // Udostępnienie wyzwalacza GPS dla mobilnego przycisku w MobileChrome
+  // Udostępnienie wyzwalacza GPS dla mobilnego przycisku w MobileChrome
   useEffect(() => {
     if (!gpsTriggerRef) return;
     gpsTriggerRef.current = () => geolocateControlRef.current?.trigger() ?? false;
@@ -1987,7 +2023,6 @@ export function MapView({
       gpsTriggerRef.current = null;
     };
   }, [gpsTriggerRef]);
-
 
   // Kursor w trybie planowania lub zaznaczania bbox
   useEffect(() => {
@@ -2100,12 +2135,12 @@ export function MapView({
     const map = mapRef.current;
     if (!map) return;
 
-    const useOffline = sourceMode === 'offline' && Boolean(activeOfflinePack);
+    const useOffline = sourceMode === 'offline' && activeOfflinePacks.length > 0;
     const useLocal =
       !useOffline && sourceMode === 'pc-local' && Boolean(serverStatus?.detected.basemap);
 
     const nextKey = useOffline
-      ? `offline:${activeOfflinePack!.id}`
+      ? `offline:${getOfflineMergedKey(activeOfflinePacks)}`
       : useLocal
         ? `local:${serverStatus!.detected.basemap}:${serverStatus!.detected.dem ?? ''}:${serverStatus!.detected.hillshade ?? ''}:${serverStatus!.hgtInfo?.signature ?? ''}`
         : 'online';
@@ -2113,65 +2148,61 @@ export function MapView({
     if (nextKey === lastStyleKeyRef.current) return;
     lastStyleKeyRef.current = nextKey;
 
-    if (useOffline && activeOfflinePack) {
+    if (useOffline) {
       ensureOfflineProtocol();
-      const basemapEntry = activeOfflinePack.manifest.layers.basemap;
-      if (basemapEntry) {
-        registerOfflinePMTiles(activeOfflinePack.id, basemapEntry);
-      }
-      map.setStyle(buildOfflinePackStyle(activeOfflinePack.id, Boolean(basemapEntry)), {
+      setActiveOfflinePacks(activeOfflinePacks);
+      map.setStyle(buildOfflinePackStyle(activeOfflinePacks), {
         diff: false,
       });
     } else if (useLocal && serverStatus?.detected.basemap) {
       map.setStyle(buildLocalPcStyle(serverStatus.detected.basemap), { diff: false });
     } else {
-      map.setStyle(ONLINE_BASEMAP_STYLE_URL, { diff: false });
+      map.setStyle(buildOnlineAlpineStyle(), { diff: false });
     }
   }, [
     sourceMode,
-    activeOfflinePack,
+    activeOfflinePacks,
     serverStatus?.detected.basemap,
     serverStatus?.detected.dem,
     serverStatus?.detected.hillshade,
     serverStatus?.hgtInfo?.signature,
   ]);
 
-  // Centrowanie mapy na prostokąt wybranej paczki offline
-    // Centrowanie mapy na prostokąt wybranej paczki offline (po załadowaniu nowego stylu)
+  // Centrowanie mapy na wybraną paczkę offline (wyłącznie na jawne żądanie użytkownika / wejście w tryb offline)
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || sourceMode !== 'offline' || !activeOfflinePack) {
-      pendingOfflineFitBoundsRef.current = null;
-      if (sourceMode !== 'offline') {
-        lastFittedPackIdRef.current = null;
-      }
-      return;
-    }
+    if (!map || !offlineFocusRequest) return;
+    if (offlineFocusRequest.seq === lastHandledFocusSeqRef.current) return;
 
-    if (lastFittedPackIdRef.current === activeOfflinePack.id) return;
+    const targetPack = activeOfflinePacks.find((p) => p.id === offlineFocusRequest.packId);
+    if (!targetPack) return;
 
+    lastHandledFocusSeqRef.current = offlineFocusRequest.seq;
     pendingOfflineFitBoundsRef.current = {
-      packId: activeOfflinePack.id,
-      bbox: activeOfflinePack.manifest.bbox,
-      maxZoom: activeOfflinePack.manifest.maxZoom,
+      packId: targetPack.id,
+      bbox: targetPack.manifest.bbox,
+      maxZoom: targetPack.manifest.maxZoom,
     };
 
-    const expectedStyleKey = `offline:${activeOfflinePack.id}`;
-    if (lastStyleKeyRef.current === expectedStyleKey && map.isStyleLoaded()) {
+    const expectedStyleKey = `offline:${getOfflineMergedKey(activeOfflinePacks)}`;
+    if (
+      sourceMode === 'offline' &&
+      lastStyleKeyRef.current === expectedStyleKey &&
+      map.isStyleLoaded()
+    ) {
       flushPendingOfflineFitBounds(map);
     }
-  }, [sourceMode, activeOfflinePack, flushPendingOfflineFitBounds]);
-
+  }, [offlineFocusRequest, sourceMode, activeOfflinePacks, flushPendingOfflineFitBounds]);
 
   // Przełączanie widoczności szlaków, cieniowania i warstwic
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !map.isStyleLoaded()) return;
 
-    const isOffline = sourceMode === 'offline' && Boolean(activeOfflinePack);
+    const isOffline = sourceMode === 'offline' && activeOfflinePacks.length > 0;
     const useVectorTrails = Boolean(
       (serverStatus?.hasLocalVectorTrails && sourceMode === 'pc-local') ||
-        (isOffline && hasOfflineGeojson(activeOfflinePack, 'topo-trails.geojson'))
+        (isOffline && hasOfflineGeojson(activeOfflinePacks, 'topo-trails.geojson'))
     );
 
     if (map.getLayer(OVERLAY_IDS.topoTrailsCasingLayer)) {
@@ -2199,7 +2230,7 @@ export function MapView({
     const useLocalHillshade = Boolean(
       ((serverStatus?.detected.hillshade || serverStatus?.hasLocalHgt) &&
         sourceMode === 'pc-local') ||
-        (isOffline && Boolean(activeOfflinePack?.manifest.layers.hillshadeTiles))
+        (isOffline && activeOfflinePacks.some((p) => Boolean(p.manifest.layers.hillshadeTiles)))
     );
     if (map.getLayer(OVERLAY_IDS.hillshadeLayer)) {
       map.setLayoutProperty(
@@ -2226,7 +2257,7 @@ export function MapView({
   }, [
     layers,
     sourceMode,
-    activeOfflinePack,
+    activeOfflinePacks,
     serverStatus?.hasLocalVectorTrails,
     serverStatus?.detected.hillshade,
     serverStatus?.hasLocalHgt,
@@ -2380,7 +2411,7 @@ export function MapView({
     });
   }, [waypoints]);
 
-    // Czerwona pinezka wybranego miejsca (POI lub punkt z przytrzymania na telefonie)
+  // Czerwona pinezka wybranego miejsca (POI lub punkt z przytrzymania na telefonie)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -2405,7 +2436,6 @@ export function MapView({
       .addTo(map);
   }, [selectedPlace]);
 
-  
   // Dopasowanie widoku do trasy
   useEffect(() => {
     if (fitBoundsTrigger === 0) return;

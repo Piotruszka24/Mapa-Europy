@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Mountain, Map as MapIcon } from 'lucide-react';
+import { CloudOff, Map as MapIcon, Mountain, WifiOff } from 'lucide-react';
 import { MapView } from './components/MapView';
 import { ExportPackModal } from './components/ExportPackModal';
 import { OfflinePacksModal } from './components/OfflinePacksModal';
@@ -7,12 +7,19 @@ import { ShareAppModal } from './components/ShareAppModal';
 import { DesktopSidebar, type SidebarTab } from './components/DesktopSidebar';
 import { MobileChrome } from './components/MobileChrome';
 import { ElevationChart } from './components/ElevationChart';
+import type { SourceSelectionMode } from './components/ControlPanel';
 import { useTheme } from './hooks/useTheme';
 import { fetchServerStatus } from './services/serverApi';
 import { calculateRoute } from './services/brouterApi';
 import { reverseGeocode } from './services/geocodeApi';
 import { analyzeRoute } from './services/routeAnalysis';
-import { getOfflinePack, type OfflinePackMeta } from './services/offlinePackStore';
+import {
+  getOfflinePack,
+  pointInBbox,
+  sortPacksByPriority,
+  type OfflinePackMeta,
+} from './services/offlinePackStore';
+import { setActiveOfflinePacks as setActiveOfflinePacksInProtocol } from './map/offlineProtocol';
 import type {
   LayerVisibility,
   MapSourceMode,
@@ -23,15 +30,70 @@ import type {
 import type { RouteData, RoutingProfile, Waypoint } from './types/route';
 import type { AnalyzedRoutePoint, RouteColorMode } from './types/analysis';
 
-const ACTIVE_OFFLINE_PACK_KEY = 'euromap:activeOfflinePackId';
-const LAST_SOURCE_MODE_KEY = 'euromap:lastSourceMode';
+const LEGACY_ACTIVE_OFFLINE_PACK_KEY = 'euromap:activeOfflinePackId';
+const ACTIVE_OFFLINE_PACK_IDS_KEY = 'euromap:activeOfflinePackIds';
+const SOURCE_SELECTION_MODE_KEY = 'euromap:sourceSelectionMode';
+const AUTO_SWITCH_DEBOUNCE_MS = 700;
 
-function saveLastSourceMode(mode: MapSourceMode): void {
+const VALID_SELECTION_MODES = new Set<string>(['auto', 'online', 'offline', 'pc-local']);
+
+function loadSourceSelectionMode(): SourceSelectionMode {
   try {
-    localStorage.setItem(LAST_SOURCE_MODE_KEY, mode);
+    const raw = localStorage.getItem(SOURCE_SELECTION_MODE_KEY);
+    if (raw && VALID_SELECTION_MODES.has(raw)) {
+      return raw as SourceSelectionMode;
+    }
   } catch {
-    // Ignoruj błąd zapisu (np. tryb prywatny)
+    // Ignoruj brak dostępu do storage (np. tryb prywatny)
   }
+  return 'auto';
+}
+
+function saveSourceSelectionMode(mode: SourceSelectionMode): void {
+  try {
+    localStorage.setItem(SOURCE_SELECTION_MODE_KEY, mode);
+  } catch {
+    // Ignoruj błąd zapisu
+  }
+}
+
+function saveActiveOfflinePackIds(ids: string[]): void {
+  try {
+    if (ids.length > 0) {
+      localStorage.setItem(ACTIVE_OFFLINE_PACK_IDS_KEY, JSON.stringify(ids));
+    } else {
+      localStorage.removeItem(ACTIVE_OFFLINE_PACK_IDS_KEY);
+    }
+    localStorage.removeItem(LEGACY_ACTIVE_OFFLINE_PACK_KEY);
+  } catch {
+    // Ignoruj błąd zapisu
+  }
+}
+
+function loadStoredActivePackIds(): string[] {
+  try {
+    const raw = localStorage.getItem(ACTIVE_OFFLINE_PACK_IDS_KEY);
+    if (raw) {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return Array.from(
+          new Set(
+            parsed.filter(
+              (item): item is string => typeof item === 'string' && item.trim().length > 0
+            )
+          )
+        );
+      }
+    }
+
+    const legacyId = localStorage.getItem(LEGACY_ACTIVE_OFFLINE_PACK_KEY);
+    if (legacyId && legacyId.trim()) {
+      return [legacyId.trim()];
+    }
+  } catch {
+    // Ignoruj uszkodzony JSON lub brak dostępu do storage
+  }
+  return [];
 }
 
 function isStandaloneHttpsOrigin(): boolean {
@@ -42,7 +104,6 @@ function isStandaloneHttpsOrigin(): boolean {
     host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
   return protocol === 'https:' && !isLocal;
 }
-
 
 function createWaypointId(): string {
   return `wp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -62,10 +123,19 @@ function formatPlaceSubtitle(place: SelectedPlace): string | undefined {
 
 export default function App() {
   const { theme, isDark, setTheme } = useTheme();
+  const isStandalonePwa = useMemo(() => isStandaloneHttpsOrigin(), []);
+
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('planner');
 
-  const [sourceMode, setSourceMode] = useState<MapSourceMode>('online');
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [sourceSelectionMode, setSourceSelectionMode] = useState<SourceSelectionMode>(() =>
+    loadSourceSelectionMode()
+  );
+  const [debouncedInOfflinePackArea, setDebouncedInOfflinePackArea] = useState(false);
+
   const [detailMode, setDetailMode] = useState<ZoomDetailMode>('vector');
   const [isDetailZoomAvailable, setIsDetailZoomAvailable] = useState(true);
   const [layers, setLayers] = useState<LayerVisibility>({
@@ -96,9 +166,29 @@ export default function App() {
 
   const [isSelectingBbox, setIsSelectingBbox] = useState(false);
   const [selectedBbox, setSelectedBbox] = useState<[number, number, number, number] | null>(null);
+  const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [isOfflinePacksOpen, setIsOfflinePacksOpen] = useState(false);
   const [isShareAppOpen, setIsShareAppOpen] = useState(false);
-  const [activeOfflinePack, setActiveOfflinePack] = useState<OfflinePackMeta | null>(null);
+
+  const [activeOfflinePacks, setActiveOfflinePacks] = useState<OfflinePackMeta[]>([]);
+  const [offlineFocusRequest, setOfflineFocusRequest] = useState<{
+    packId: string;
+    seq: number;
+  } | null>(null);
+
+  const activeOfflinePacksRef = useRef<OfflinePackMeta[]>(activeOfflinePacks);
+  activeOfflinePacksRef.current = activeOfflinePacks;
+  const sourceSelectionModeRef = useRef<SourceSelectionMode>(sourceSelectionMode);
+  sourceSelectionModeRef.current = sourceSelectionMode;
+  const coordsRef = useRef(coords);
+  coordsRef.current = coords;
+  // Okno ochronne, aby animacja fitBounds (np. „Pokaż na mapie”) nie przełączyła w locie trybu auto na online
+  const autoOfflineGraceUntilRef = useRef(0);
+
+  const activeOfflinePackIds = useMemo(
+    () => activeOfflinePacks.map((pack) => pack.id),
+    [activeOfflinePacks]
+  );
 
   const gpsTriggerRef = useRef<(() => boolean) | null>(null);
   const [isGpsActive, setIsGpsActive] = useState(false);
@@ -107,81 +197,240 @@ export default function App() {
     gpsTriggerRef.current?.();
   }, []);
 
-  // Przywrócenie ostatnio wybranej paczki offline z localStorage
+  // Śledzenie stanu sieci (online / offline)
   useEffect(() => {
-    const savedId = localStorage.getItem(ACTIVE_OFFLINE_PACK_KEY);
-    if (!savedId) return;
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
 
-    void getOfflinePack(savedId)
-      .then((pack) => {
-        if (pack) {
-          setActiveOfflinePack(pack);
-                    const lastMode = localStorage.getItem(LAST_SOURCE_MODE_KEY);
-          if (!navigator.onLine || lastMode === 'offline') {
-            setSourceMode('offline');
-          }
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
-        } else {
-          localStorage.removeItem(ACTIVE_OFFLINE_PACK_KEY);
+  // Synchronizacja aktywnych paczek z routerem offlineProtocol
+  useEffect(() => {
+    setActiveOfflinePacksInProtocol(activeOfflinePacks);
+  }, [activeOfflinePacks]);
+
+  // Sprawdzenie, czy środek mapy (przy zoom >= 8) leży wewnątrz którejkolwiek aktywnej paczki
+  const rawInOfflinePackArea = useMemo(() => {
+    if (activeOfflinePacks.length === 0 || coords.zoom < 8) return false;
+    return activeOfflinePacks.some((pack) =>
+      pointInBbox(coords.lng, coords.lat, pack.manifest.bbox)
+    );
+  }, [activeOfflinePacks, coords.zoom, coords.lng, coords.lat]);
+
+  // Debounce 700 ms wyłącznie dla automatycznego przełączania przy przesuwaniu mapy online
+  useEffect(() => {
+    if (activeOfflinePacks.length === 0) {
+      setDebouncedInOfflinePackArea(false);
+      return;
+    }
+
+    if (rawInOfflinePackArea === debouncedInOfflinePackArea) {
+      return;
+    }
+
+    const remainingGrace = autoOfflineGraceUntilRef.current - Date.now();
+    const delayMs =
+      !rawInOfflinePackArea && remainingGrace > AUTO_SWITCH_DEBOUNCE_MS
+        ? remainingGrace
+        : AUTO_SWITCH_DEBOUNCE_MS;
+
+    const timer = window.setTimeout(() => {
+      setDebouncedInOfflinePackArea(rawInOfflinePackArea);
+    }, delayMs);
+
+    return () => window.clearTimeout(timer);
+  }, [rawInOfflinePackArea, debouncedInOfflinePackArea, activeOfflinePacks.length]);
+
+  const canUseLocalPc = !isStandalonePwa && Boolean(serverStatus?.hasLocalBasemap);
+  const hasOfflinePacks = activeOfflinePacks.length > 0;
+
+  // Efektywne źródło podkładu przekazywane do MapView
+  const sourceMode: MapSourceMode = useMemo(() => {
+    if (sourceSelectionMode !== 'auto') {
+      if (sourceSelectionMode === 'offline') {
+        return hasOfflinePacks ? 'offline' : 'online';
+      }
+      if (sourceSelectionMode === 'pc-local') {
+        return canUseLocalPc ? 'pc-local' : 'online';
+      }
+      return 'online';
+    }
+
+    if (canUseLocalPc) return 'pc-local';
+    if (!isOnline && hasOfflinePacks) return 'offline';
+    if (hasOfflinePacks && debouncedInOfflinePackArea) return 'offline';
+    return 'online';
+  }, [
+    sourceSelectionMode,
+    hasOfflinePacks,
+    canUseLocalPc,
+    isOnline,
+    debouncedInOfflinePackArea,
+  ]);
+
+  // Przywrócenie zapisanej listy aktywnych paczek (z migracją ze starego pojedynczego klucza)
+  useEffect(() => {
+    const savedIds = loadStoredActivePackIds();
+    if (savedIds.length === 0) return;
+
+    void Promise.all(savedIds.map((id) => getOfflinePack(id)))
+      .then((results) => {
+        const valid = sortPacksByPriority(
+          results.filter((pack): pack is OfflinePackMeta => pack !== null)
+        );
+        saveActiveOfflinePackIds(valid.map((pack) => pack.id));
+        if (valid.length === 0) return;
+
+        setActiveOfflinePacksInProtocol(valid);
+        setActiveOfflinePacks(valid);
+
+        const currentCoords = coordsRef.current;
+        const startsInsidePack =
+          currentCoords.zoom >= 8 &&
+          valid.some((pack) => pointInBbox(currentCoords.lng, currentCoords.lat, pack.manifest.bbox));
+        if (startsInsidePack) {
+          setDebouncedInOfflinePackArea(true);
+        }
+
+        const currentSelection = sourceSelectionModeRef.current;
+        if (currentSelection === 'offline' || (currentSelection === 'auto' && !navigator.onLine)) {
+          setOfflineFocusRequest((prev) => ({ packId: valid[0].id, seq: (prev?.seq ?? 0) + 1 }));
         }
       })
       .catch(() => {});
   }, []);
 
+    const handleOpenExportModal = () => {
+    setSelectedPlace(null);
+    setIsSelectingBbox(false);
+    setSelectedBbox(null);
+    setIsExportModalOpen(true);
+  };
+
   const handleStartSelectBbox = () => {
     setSelectedPlace(null);
     setSelectedBbox(null);
+    setIsExportModalOpen(false);
     setIsSelectingBbox(true);
   };
 
   const handleCancelSelectBbox = () => {
     setIsSelectingBbox(false);
     setSelectedBbox(null);
+    setIsExportModalOpen(false);
   };
 
   const handleSelectBbox = (bbox: [number, number, number, number]) => {
     setSelectedBbox(bbox);
     setIsSelectingBbox(false);
+    setIsExportModalOpen(true);
   };
 
-    const handleSelectOfflinePack = useCallback(async (packId: string) => {
-    const pack = await getOfflinePack(packId);
-    if (!pack) return;
-    setActiveOfflinePack(pack);
-    localStorage.setItem(ACTIVE_OFFLINE_PACK_KEY, pack.id);
-    setSourceMode('offline');
-    saveLastSourceMode('offline');
-    setIsOfflinePacksOpen(false);
-  }, []);
+
+  const handleToggleOfflinePack = useCallback(
+    async (packId: string) => {
+      const current = activeOfflinePacksRef.current;
+      const isCurrentlyActive = current.some((pack) => pack.id === packId);
+
+      if (isCurrentlyActive) {
+        const next = sortPacksByPriority(current.filter((pack) => pack.id !== packId));
+        setActiveOfflinePacksInProtocol(next);
+        setActiveOfflinePacks(next);
+        saveActiveOfflinePackIds(next.map((pack) => pack.id));
+
+        if (next.length === 0 && sourceSelectionModeRef.current === 'offline') {
+          setSourceSelectionMode('online');
+          saveSourceSelectionMode('online');
+        }
+        return;
+      }
+
+      const pack = await getOfflinePack(packId);
+      if (!pack) return;
+
+      const latest = activeOfflinePacksRef.current;
+      if (latest.some((item) => item.id === pack.id)) return;
+
+      const wasEmpty = latest.length === 0;
+      const next = sortPacksByPriority([...latest, pack]);
+      setActiveOfflinePacksInProtocol(next);
+      setActiveOfflinePacks(next);
+      saveActiveOfflinePackIds(next.map((item) => item.id));
+
+      if (wasEmpty) {
+        if (sourceSelectionModeRef.current === 'auto') {
+          if (!canUseLocalPc) {
+            autoOfflineGraceUntilRef.current = Date.now() + 2500;
+            setDebouncedInOfflinePackArea(true);
+            setOfflineFocusRequest((prev) => ({ packId: pack.id, seq: (prev?.seq ?? 0) + 1 }));
+          }
+        } else {
+          setSourceSelectionMode('offline');
+          saveSourceSelectionMode('offline');
+          setOfflineFocusRequest((prev) => ({ packId: pack.id, seq: (prev?.seq ?? 0) + 1 }));
+        }
+      }
+    },
+    [canUseLocalPc]
+  );
+
+  const handleFocusOfflinePack = useCallback(
+    (packId: string) => {
+      if (!activeOfflinePacksRef.current.some((pack) => pack.id === packId)) return;
+
+      if (sourceSelectionModeRef.current === 'auto' && !canUseLocalPc) {
+        autoOfflineGraceUntilRef.current = Date.now() + 2500;
+        setDebouncedInOfflinePackArea(true);
+      } else if (sourceSelectionModeRef.current !== 'offline') {
+        setSourceSelectionMode('offline');
+        saveSourceSelectionMode('offline');
+      }
+
+      setOfflineFocusRequest((prev) => ({ packId, seq: (prev?.seq ?? 0) + 1 }));
+      setIsOfflinePacksOpen(false);
+    },
+    [canUseLocalPc]
+  );
 
   const handleOfflinePacksChanged = useCallback(async () => {
-    if (!activeOfflinePack) return;
-    const stillExists = await getOfflinePack(activeOfflinePack.id);
-    if (!stillExists) {
-      setActiveOfflinePack(null);
-      localStorage.removeItem(ACTIVE_OFFLINE_PACK_KEY);
-      setSourceMode((prev) => {
-        if (prev === 'offline') {
-          saveLastSourceMode('online');
-          return 'online';
-        }
-        return prev;
-      });
-    }
-  }, [activeOfflinePack]);
+    const current = activeOfflinePacksRef.current;
+    if (current.length === 0) return;
 
-  const handleSourceModeChange = useCallback(
-    (nextMode: MapSourceMode) => {
-      if (nextMode === 'offline' && !activeOfflinePack) {
+    const results = await Promise.all(current.map((pack) => getOfflinePack(pack.id)));
+    const remaining = sortPacksByPriority(
+      results.filter((pack): pack is OfflinePackMeta => pack !== null)
+    );
+
+    if (remaining.length !== current.length) {
+      setActiveOfflinePacksInProtocol(remaining);
+      setActiveOfflinePacks(remaining);
+      saveActiveOfflinePackIds(remaining.map((pack) => pack.id));
+      if (remaining.length === 0 && sourceSelectionModeRef.current === 'offline') {
+        setSourceSelectionMode('online');
+        saveSourceSelectionMode('online');
+      }
+    }
+  }, []);
+
+  const handleSourceSelectionModeChange = useCallback(
+    (nextMode: SourceSelectionMode) => {
+      if (nextMode === 'offline' && activeOfflinePacksRef.current.length === 0) {
         setIsOfflinePacksOpen(true);
         return;
       }
-      setSourceMode(nextMode);
-      if (nextMode !== 'pc-local' || Boolean(serverStatus)) {
-        saveLastSourceMode(nextMode);
+      if (nextMode === 'pc-local' && !canUseLocalPc) {
+        return;
       }
+      setSourceSelectionMode(nextMode);
+      saveSourceSelectionMode(nextMode);
     },
-    [activeOfflinePack, serverStatus]
+    [canUseLocalPc]
   );
 
   const analysis = useMemo(() => (route ? analyzeRoute(route) : null), [route]);
@@ -191,17 +440,14 @@ export default function App() {
     return analysis.points[hoveredPointIndex] ?? null;
   }, [analysis, hoveredPointIndex]);
 
-  // Reset aktywnego punktu podglądu po przeliczeniu lub wyczyszczeniu trasy
   useEffect(() => {
     setHoveredPointIndex(null);
   }, [route]);
 
-    const checkServer = useCallback(async () => {
-    if (isStandaloneHttpsOrigin()) {
+  const checkServer = useCallback(async () => {
+    if (isStandalonePwa) {
       setServerStatus(null);
-      setServerError(
-        'Tryb samodzielny PWA (HTTPS). Generowanie nowych paczek .mapack odbywa się na komputerze.'
-      );
+      setServerError(null);
       setIsCheckingServer(false);
       return;
     }
@@ -217,8 +463,7 @@ export default function App() {
     } finally {
       setIsCheckingServer(false);
     }
-  }, []);
-
+  }, [isStandalonePwa]);
 
   useEffect(() => {
     void checkServer();
@@ -243,9 +488,7 @@ export default function App() {
       })
       .catch((err: unknown) => {
         if (err instanceof Error && err.name === 'AbortError') return;
-        setRoutingError(
-          err instanceof Error ? err.message : 'Nie udało się wyznaczyć trasy.'
-        );
+        setRoutingError(err instanceof Error ? err.message : 'Nie udało się wyznaczyć trasy.');
       })
       .finally(() => {
         if (!controller.signal.aborted) {
@@ -428,23 +671,29 @@ export default function App() {
 
   const controlPanelProps = {
     sourceMode,
-    onSourceModeChange: handleSourceModeChange,
-    activeOfflinePack,
+    sourceSelectionMode,
+    onSourceSelectionModeChange: handleSourceSelectionModeChange,
+    activeOfflinePacks,
     layers,
     onToggleLayer: handleToggleLayer,
     serverStatus,
     serverError,
     isCheckingServer,
     onRefreshServer: checkServer,
+    isOnline,
+    isStandalonePwa,
     coords,
     isSelectingBbox,
-    onStartSelectBbox: handleStartSelectBbox,
+    onStartSelectBbox: handleOpenExportModal,
     onCancelSelectBbox: handleCancelSelectBbox,
     onOpenOfflinePacks: () => setIsOfflinePacksOpen(true),
     onOpenShareApp: () => setIsShareAppOpen(true),
     theme,
     onSetTheme: setTheme,
   };
+
+  const showDetailToggle = isDetailZoomAvailable && sourceMode !== 'offline';
+  const showOfflineStatusPill = !isOnline || sourceSelectionMode === 'offline';
 
   return (
     <main
@@ -456,7 +705,8 @@ export default function App() {
         sourceMode={sourceMode}
         detailMode={detailMode}
         serverStatus={serverStatus}
-        activeOfflinePack={activeOfflinePack}
+        activeOfflinePacks={activeOfflinePacks}
+        offlineFocusRequest={offlineFocusRequest}
         layers={layers}
         isPlanningMode={isPlanningMode}
         waypoints={waypoints}
@@ -481,14 +731,14 @@ export default function App() {
         onGpsActiveChange={setIsGpsActive}
       />
 
-      {/* Nakładka dla pływających elementów (na desktopie centrowana obok prawego panelu) */}
+      {/* Nakładka dla pływających elementów */}
       <div
         className={`pointer-events-none absolute inset-y-0 left-0 right-0 z-10 transition-[right] duration-200 ${
           isSidebarOpen ? 'md:right-96' : ''
         }`}
       >
-        {/* Pływający przełącznik widoku: na telefonie pod paskiem wyszukiwania po lewej, na PC wyśrodkowany u góry */}
-        {isDetailZoomAvailable && sourceMode !== 'offline' && (
+        {/* Pływający przełącznik widoku */}
+        {showDetailToggle && (
           <div className="pointer-events-auto absolute top-[4.5rem] left-3 translate-x-0 md:top-3 md:left-1/2 md:-translate-x-1/2 flex items-center gap-1 p-1 rounded-full bg-white/95 dark:bg-slate-900/90 backdrop-blur-md border border-slate-200 dark:border-slate-700/80 shadow-lg">
             <button
               type="button"
@@ -517,9 +767,34 @@ export default function App() {
           </div>
         )}
 
+        {/* Dyskretna pigułka statusu (tylko przy braku sieci lub ręcznie wymuszonym trybie Offline) */}
+        {showOfflineStatusPill && (
+          <div
+            className={`pointer-events-none absolute top-[6.6rem] right-3 left-auto translate-x-0 md:right-auto md:left-1/2 md:-translate-x-1/2 z-10 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border border-slate-200 dark:border-slate-700/80 shadow-md text-[11px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap ${
+              showDetailToggle ? 'md:top-16' : 'md:top-3'
+            }`}
+          >
+            {!isOnline ? (
+              <>
+                <WifiOff className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
+                <span>{sourceMode === 'offline' ? 'Brak sieci • Offline' : 'Brak sieci'}</span>
+              </>
+            ) : (
+              <>
+                <CloudOff className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>Tryb offline</span>
+              </>
+            )}
+          </div>
+        )}
+
         {/* Baner podczas rysowania prostokąta do eksportu */}
         {isSelectingBbox && (
-          <div className="pointer-events-auto absolute top-32 md:top-16 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 px-4 py-2 rounded-full bg-white/95 dark:bg-slate-900/95 border border-emerald-500/60 text-slate-900 dark:text-slate-100 text-xs font-medium shadow-xl whitespace-nowrap max-w-[calc(100%-1.5rem)]">
+          <div
+            className={`pointer-events-auto absolute top-32 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 px-4 py-2 rounded-full bg-white/95 dark:bg-slate-900/95 border border-emerald-500/60 text-slate-900 dark:text-slate-100 text-xs font-medium shadow-xl whitespace-nowrap max-w-[calc(100%-1.5rem)] ${
+              showDetailToggle && showOfflineStatusPill ? 'md:top-24' : 'md:top-16'
+            }`}
+          >
             <span className="truncate">
               Przeciągnij lewym przyciskiem myszy po mapie, aby zaznaczyć region
             </span>
@@ -533,7 +808,7 @@ export default function App() {
           </div>
         )}
 
-        {/* Wykres profilu wysokości (wyświetlany wyłącznie po rozwinięciu statystyk / profilu) */}
+        {/* Wykres profilu wysokości */}
         {isRouteStatsOpen && analysis && analysis.totalDistanceM > 0 && (
           <div className="pointer-events-none absolute bottom-3 inset-x-2 md:inset-x-3 md:px-12 flex justify-center z-30">
             <ElevationChart
@@ -563,7 +838,7 @@ export default function App() {
         onSetPlaceAsStart={handleSetPlaceAsStart}
       />
 
-      {/* Zintegrowany, zwijany panel boczny po prawej (desktop) */}
+      {/* Panel boczny po prawej (desktop) */}
       <DesktopSidebar
         isOpen={isSidebarOpen}
         onToggleOpen={() => setIsSidebarOpen((prev) => !prev)}
@@ -577,7 +852,7 @@ export default function App() {
         onSetPlaceAsStart={handleSetPlaceAsStart}
       />
 
-      {selectedBbox && !isSelectingBbox && (
+       {isExportModalOpen && !isSelectingBbox && (
         <ExportPackModal
           bbox={selectedBbox}
           onClose={handleCancelSelectBbox}
@@ -587,15 +862,15 @@ export default function App() {
 
       {isOfflinePacksOpen && (
         <OfflinePacksModal
-          activePackId={activeOfflinePack?.id ?? null}
+          activePackIds={activeOfflinePackIds}
           onClose={() => setIsOfflinePacksOpen(false)}
-          onSelectPack={(packId) => void handleSelectOfflinePack(packId)}
+          onTogglePack={(packId) => void handleToggleOfflinePack(packId)}
+          onFocusPack={handleFocusOfflinePack}
           onPacksChanged={() => void handleOfflinePacksChanged()}
         />
       )}
 
       {isShareAppOpen && <ShareAppModal onClose={() => setIsShareAppOpen(false)} />}
-
     </main>
   );
 }

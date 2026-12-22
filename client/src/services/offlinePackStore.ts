@@ -71,6 +71,78 @@ const BATCH_MAX_BYTES = 8 * 1024 * 1024; // 8 MB
 
 let dbPromise: Promise<IDBPDatabase<EuroMapOfflineDB>> | null = null;
 
+/** Przybliżone pole prostokąta bbox (z korektą cos(lat)) do sortowania priorytetu paczek. */
+export function bboxArea(bbox: Bbox): number {
+  const [w, s, e, n] = bbox;
+  const width = Math.max(0, e - w);
+  const height = Math.max(0, n - s);
+  const midLatRad = (((s + n) / 2) * Math.PI) / 180;
+  const cosLat = Math.max(0.01, Math.cos(midLatRad));
+  return width * height * cosLat;
+}
+
+/** Sprawdza, czy dwa prostokąty bbox mają część wspólną (łącznie ze stykiem krawędzi). */
+export function bboxesIntersect(a: Bbox, b: Bbox): boolean {
+  return a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1];
+}
+
+/** Sprawdza, czy punkt (lng, lat) leży wewnątrz bbox. */
+export function pointInBbox(lng: number, lat: number, bbox: Bbox): boolean {
+  return lng >= bbox[0] && lng <= bbox[2] && lat >= bbox[1] && lat <= bbox[3];
+}
+
+/** Zamienia współrzędne kafelka Web Mercator (z, x, y) na zakres [west, south, east, north]. */
+export function tileToBbox(z: number, x: number, y: number): Bbox {
+  const n = 2 ** z;
+  const west = (x / n) * 360 - 180;
+  const east = ((x + 1) / n) * 360 - 180;
+  const tileYToLat = (ty: number): number => {
+    const rad = Math.atan(Math.sinh(Math.PI * (1 - (2 * ty) / n)));
+    return (rad * 180) / Math.PI;
+  };
+  const north = tileYToLat(y);
+  const south = tileYToLat(y + 1);
+  return [west, south, east, north];
+}
+
+/** Wylicza wspólny bbox (unię) dla tablicy paczek. */
+export function getCombinedBbox(packs: OfflinePackMeta[]): Bbox | null {
+  if (packs.length === 0) return null;
+  let w = Number.POSITIVE_INFINITY;
+  let s = Number.POSITIVE_INFINITY;
+  let e = Number.NEGATIVE_INFINITY;
+  let n = Number.NEGATIVE_INFINITY;
+  for (const pack of packs) {
+    const [pw, ps, pe, pn] = pack.manifest.bbox;
+    if (pw < w) w = pw;
+    if (ps < s) s = ps;
+    if (pe > e) e = pe;
+    if (pn > n) n = pn;
+  }
+  return [w, s, e, n];
+}
+
+/**
+ * Sortuje paczki według priorytetu nakładania:
+ * 1) mniejsze pole bbox (dokładny prostokąt nadpisuje szerszy region),
+ * 2) wyższy maxZoom,
+ * 3) nowszy importedAt.
+ */
+export function sortPacksByPriority(packs: OfflinePackMeta[]): OfflinePackMeta[] {
+  return [...packs].sort((a, b) => {
+    const areaDiff = bboxArea(a.manifest.bbox) - bboxArea(b.manifest.bbox);
+    if (Math.abs(areaDiff) > 1e-9) return areaDiff;
+
+    const zoomDiff = b.manifest.maxZoom - a.manifest.maxZoom;
+    if (zoomDiff !== 0) return zoomDiff;
+
+    const dateDiff = b.importedAt.localeCompare(a.importedAt);
+    if (dateDiff !== 0) return dateDiff;
+
+    return a.id.localeCompare(b.id);
+  });
+}
+
 function getDb(): Promise<IDBPDatabase<EuroMapOfflineDB>> {
   if (typeof indexedDB === 'undefined') {
     return Promise.reject(new Error('Ta przeglądarka nie obsługuje pamięci IndexedDB.'));

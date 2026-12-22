@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
-  Compass,
+  Crosshair,
   HardDrive,
   Loader2,
   Share2,
@@ -22,8 +23,9 @@ import { precacheOfflineFonts } from '../map/styles';
 
 interface OfflinePacksModalProps {
   onClose: () => void;
-  activePackId?: string | null;
-  onSelectPack?: (packId: string) => void;
+  activePackIds: string[];
+  onTogglePack: (packId: string) => void;
+  onFocusPack: (packId: string) => void;
   onPacksChanged?: () => void;
 }
 
@@ -52,8 +54,9 @@ function isAbortError(err: unknown): boolean {
 
 export function OfflinePacksModal({
   onClose,
-  activePackId = null,
-  onSelectPack,
+  activePackIds,
+  onTogglePack,
+  onFocusPack,
   onPacksChanged,
 }: OfflinePacksModalProps) {
   const [packs, setPacks] = useState<OfflinePackMeta[]>([]);
@@ -67,6 +70,14 @@ export function OfflinePacksModal({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const isBusy = isImporting || deletingId !== null || sharingState !== null;
+
+  const activeSet = useMemo(() => new Set(activePackIds), [activePackIds]);
+
+  const activeSummary = useMemo(() => {
+    const active = packs.filter((p) => activeSet.has(p.id));
+    const totalBytes = active.reduce((sum, p) => sum + p.sizeBytes, 0);
+    return { count: active.length, totalBytes };
+  }, [packs, activeSet]);
 
   const loadPacks = useCallback(async () => {
     setIsLoading(true);
@@ -114,7 +125,6 @@ export function OfflinePacksModal({
       );
       onPacksChanged?.();
 
-      // Zapisz podstawowe zakresy czcionek w cache PWA (gdy jest internet), aby napisy działały offline
       if (navigator.onLine) {
         void precacheOfflineFonts();
       }
@@ -135,7 +145,10 @@ export function OfflinePacksModal({
 
     try {
       const file = await exportOfflinePackFile(pack.id, (percent) => {
-        setSharingState({ id: pack.id, percent: Math.max(0, Math.min(100, Math.round(percent))) });
+        setSharingState({
+          id: pack.id,
+          percent: Math.max(0, Math.min(100, Math.round(percent))),
+        });
       });
 
       const canNativeShare =
@@ -154,7 +167,9 @@ export function OfflinePacksModal({
           setSuccessMessage(`Udostępniono paczkę „${pack.manifest.name}”.`);
         } catch (shareErr) {
           if (!isAbortError(shareErr)) {
-            throw shareErr;
+            setError(
+              'Ta przeglądarka blokuje bezpośrednie udostępnianie plików .mapack. Plik nie został automatycznie zapisany w Pobranych.'
+            );
           }
         }
       } else {
@@ -173,7 +188,9 @@ export function OfflinePacksModal({
         );
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Nie udało się przygotować paczki do wysłania.');
+      setError(
+        err instanceof Error ? err.message : 'Nie udało się przygotować paczki do wysłania.'
+      );
     } finally {
       setSharingState(null);
     }
@@ -208,17 +225,23 @@ export function OfflinePacksModal({
         ? `Zapisywanie plików: ${progress.processed} / ${progress.total}`
         : 'Kończenie importu...';
 
+  const headerSubtitle = isLoading
+    ? 'Mapy zapisane w pamięci tego urządzenia'
+    : activeSummary.count > 0
+      ? `Aktywne: ${activeSummary.count} • ${formatSizeMB(activeSummary.totalBytes)}`
+      : 'Mapy zapisane w pamięci tego urządzenia • brak aktywnych';
+
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/40 dark:bg-slate-950/60 backdrop-blur-sm p-2.5 sm:p-4">
       <div className="w-full max-w-lg max-h-[92dvh] sm:max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700/80 shadow-2xl text-slate-900 dark:text-slate-100 overflow-hidden">
         {/* Nagłówek */}
         <div className="shrink-0 flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
-          <div className="flex items-center gap-2.5">
-            <HardDrive className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-            <div>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <HardDrive className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <div className="min-w-0">
               <h2 className="text-sm font-semibold">Paczki offline ({packs.length})</h2>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Mapy zapisane w pamięci tego urządzenia
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                {headerSubtitle}
               </p>
             </div>
           </div>
@@ -226,7 +249,7 @@ export function OfflinePacksModal({
             type="button"
             onClick={onClose}
             disabled={isImporting || sharingState !== null}
-            className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 transition disabled:opacity-40"
+            className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 transition disabled:opacity-40 shrink-0"
             aria-label="Zamknij"
           >
             <X className="w-4 h-4" />
@@ -264,10 +287,8 @@ export function OfflinePacksModal({
               )}
             </button>
             <p className="text-[11px] text-center text-slate-500 dark:text-slate-400">
-              Obsługiwane są pliki{' '}
-              <span className="font-mono text-slate-700 dark:text-slate-300">.mapack</span> oraz{' '}
-              <span className="font-mono text-slate-700 dark:text-slate-300">.mapack.zip</span> —
-              nie trzeba zmieniać nazwy.
+              Możesz włączyć kilka paczek naraz — regiony i własne prostokąty połączą się
+              automatycznie (mniejsza paczka ma pierwszeństwo na styku).
             </p>
 
             {/* Pasek postępu */}
@@ -320,7 +341,7 @@ export function OfflinePacksModal({
                 const { manifest } = pack;
                 const isDeleting = deletingId === pack.id;
                 const isSharing = sharingState?.id === pack.id;
-                const isActive = activePackId === pack.id;
+                const isActive = activeSet.has(pack.id);
                 const demCount = manifest.layers.demTiles?.count ?? 0;
                 const hsCount = manifest.layers.hillshadeTiles?.count ?? 0;
 
@@ -351,19 +372,32 @@ export function OfflinePacksModal({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                        {onSelectPack && (
+                        <button
+                          type="button"
+                          onClick={() => onTogglePack(pack.id)}
+                          disabled={isBusy}
+                          aria-pressed={isActive}
+                          title={isActive ? 'Wyłącz tę paczkę z mapy' : 'Włącz tę paczkę na mapie'}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition disabled:opacity-40 ${
+                            isActive
+                              ? 'bg-emerald-600 border-emerald-600 text-white hover:bg-emerald-700 dark:border-emerald-500'
+                              : 'bg-white border-emerald-500/50 text-emerald-700 hover:bg-emerald-50 dark:bg-slate-900 dark:border-emerald-500/40 dark:text-emerald-300 dark:hover:bg-emerald-500/15'
+                          }`}
+                        >
+                          {isActive && <Check className="w-3.5 h-3.5" />}
+                          {isActive ? 'Aktywna' : 'Włącz'}
+                        </button>
+
+                        {isActive && (
                           <button
                             type="button"
-                            onClick={() => onSelectPack(pack.id)}
+                            onClick={() => onFocusPack(pack.id)}
                             disabled={isBusy}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition disabled:opacity-40 ${
-                              isActive
-                                ? 'bg-emerald-600 border-emerald-600 text-white dark:border-emerald-500'
-                                : 'bg-white border-emerald-500/50 text-emerald-700 hover:bg-emerald-50 dark:bg-sky-500/15 dark:border-sky-500/40 dark:text-sky-200 dark:hover:bg-sky-500/25'
-                            }`}
+                            className="p-1.5 rounded-lg bg-white border border-sky-200 text-sky-700 hover:bg-sky-50 dark:bg-slate-900 dark:border-sky-500/40 dark:text-sky-300 dark:hover:bg-sky-500/20 transition disabled:opacity-40"
+                            title={`Pokaż „${manifest.name}” na mapie`}
+                            aria-label={`Pokaż ${manifest.name} na mapie`}
                           >
-                            <Compass className="w-3.5 h-3.5" />
-                            {isActive ? 'Wybrana' : 'Użyj na mapie'}
+                            <Crosshair className="w-3.5 h-3.5" />
                           </button>
                         )}
 
@@ -372,7 +406,7 @@ export function OfflinePacksModal({
                           onClick={() => void handleShare(pack)}
                           disabled={isBusy}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border bg-white border-slate-200 text-slate-700 hover:bg-slate-100 dark:bg-slate-900 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 transition disabled:opacity-40"
-                          title={`Udostępnij lub zapisz ${manifest.fileName}`}
+                          title={`Udostępnij ${manifest.fileName}`}
                         >
                           {isSharing ? (
                             <>

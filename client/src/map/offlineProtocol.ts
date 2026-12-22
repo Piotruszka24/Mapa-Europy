@@ -1,13 +1,21 @@
 import maplibregl, { type RequestParameters } from 'maplibre-gl';
 import { PMTiles, type RangeResponse, type Source } from 'pmtiles';
-import { getOfflinePackBlob } from '../services/offlinePackStore';
+import {
+  bboxesIntersect,
+  getOfflinePackBlob,
+  sortPacksByPriority,
+  tileToBbox,
+  type OfflinePackMeta,
+} from '../services/offlinePackStore';
 import { registerPMTilesArchive } from './protocols';
 
 export const OFFLINE_PROTOCOL = 'offlinepack';
+export const OFFLINE_VECTOR_PROTOCOL = 'offlinevector';
+export const OFFLINE_MERGED_PACK_ID = 'merged';
 export const OFFLINE_PMTILES_PREFIX = 'offlinepack-';
 
-const EMPTY_FEATURE_COLLECTION = {
-  type: 'FeatureCollection' as const,
+const EMPTY_FEATURE_COLLECTION: GeoJSON.FeatureCollection = {
+  type: 'FeatureCollection',
   features: [],
 };
 
@@ -17,7 +25,18 @@ const TRANSPARENT_PNG_BASE64 =
 
 let transparentPngBytes: Uint8Array | null = null;
 let isOfflineProtocolRegistered = false;
+let isOfflineVectorProtocolRegistered = false;
+
+let activeOfflinePacks: OfflinePackMeta[] = [];
+const pmTilesCache = new Map<string, PMTiles>();
 const registeredPMTilesKeys = new Set<string>();
+
+function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === 'AbortError') ||
+    (err instanceof Error && err.name === 'AbortError')
+  );
+}
 
 function getTransparentPngBuffer(): ArrayBuffer {
   if (!transparentPngBytes) {
@@ -47,10 +66,30 @@ function parseOfflineUrl(url: string): { packId: string; entryPath: string } | n
   return { packId, entryPath };
 }
 
-export function getOfflineResourceUrl(packId: string, entryPath: string): string {
+function parseVectorTileUrl(url: string): { z: number; x: number; y: number } | null {
+  const match = url.match(/^offlinevector:\/\/(\d+)\/(\d+)\/(\d+)(?:\?.*)?$/i);
+  if (!match) return null;
+  return {
+    z: Number(match[1]),
+    x: Number(match[2]),
+    y: Number(match[3]),
+  };
+}
+
+export function getOfflineResourceUrl(
+  packId: string,
+  entryPath: string,
+  versionKey?: string
+): string {
   const cleanPath = entryPath.replace(/^\/+/, '');
+  const suffix = versionKey ? `?v=${encodeURIComponent(versionKey)}` : '';
   // Celowo nie kodujemy cleanPath, aby MapLibre mogło podstawić {z}/{x}/{y}
-  return `${OFFLINE_PROTOCOL}://${encodeURIComponent(packId)}/${cleanPath}`;
+  return `${OFFLINE_PROTOCOL}://${encodeURIComponent(packId)}/${cleanPath}${suffix}`;
+}
+
+export function getOfflineMergedVectorTileUrl(versionKey?: string): string {
+  const suffix = versionKey ? `?v=${encodeURIComponent(versionKey)}` : '';
+  return `${OFFLINE_VECTOR_PROTOCOL}://{z}/{x}/{y}${suffix}`;
 }
 
 export function getOfflinePMTilesKey(packId: string): string {
@@ -61,68 +100,375 @@ export function getOfflinePMTilesUrl(packId: string): string {
   return `pmtiles://${getOfflinePMTilesKey(packId)}`;
 }
 
+/**
+ * Aktualizuje posortowaną listę aktywnych paczek (mniejsze bbox ma wyższy priorytet)
+ * i usuwa z cache instancje PMTiles dla wyłączonych lub usuniętych paczek.
+ */
+export function setActiveOfflinePacks(packs: OfflinePackMeta[]): void {
+  activeOfflinePacks = sortPacksByPriority(packs);
+  const activeIds = new Set(activeOfflinePacks.map((pack) => pack.id));
+  for (const cachedId of pmTilesCache.keys()) {
+    if (!activeIds.has(cachedId)) {
+      pmTilesCache.delete(cachedId);
+    }
+  }
+}
+
+export function getActiveOfflinePacksSnapshot(): OfflinePackMeta[] {
+  return activeOfflinePacks;
+}
+
+function getPMTilesForPack(pack: OfflinePackMeta): PMTiles | null {
+  const basemapEntry = pack.manifest.layers.basemap;
+  if (!basemapEntry) return null;
+
+  let archive = pmTilesCache.get(pack.id);
+  if (!archive) {
+    archive = new PMTiles(new IndexedDbPMTilesSource(pack.id, basemapEntry));
+    pmTilesCache.set(pack.id, archive);
+  }
+  return archive;
+}
+
+function findGeojsonEntryInPack(pack: OfflinePackMeta, requestedBaseName: string): string | null {
+  const entries = pack.manifest.layers.geojson;
+  const exact = entries.find((entry) =>
+    entry.replace(/\\/g, '/').toLowerCase().endsWith(requestedBaseName)
+  );
+  if (exact) return exact;
+
+  if (requestedBaseName === 'topo-pois.geojson') {
+    const fallback = entries.find((entry) => {
+      const lower = entry.replace(/\\/g, '/').toLowerCase();
+      return lower === 'pois.geojson' || lower.endsWith('/pois.geojson');
+    });
+    if (fallback) return fallback;
+  }
+
+  return null;
+}
+
+function roundCoord(value: number): string {
+  return value.toFixed(5);
+}
+
+function getCoordinateSignature(geometry: GeoJSON.Geometry): string {
+  switch (geometry.type) {
+    case 'Point': {
+      const [lng, lat] = geometry.coordinates;
+      return `${roundCoord(lng)},${roundCoord(lat)}`;
+    }
+    case 'LineString': {
+      const coords = geometry.coordinates;
+      if (coords.length === 0) return 'empty';
+      const first = coords[0];
+      const mid = coords[Math.floor(coords.length / 2)];
+      const last = coords[coords.length - 1];
+      return `${coords.length}:${roundCoord(first[0])},${roundCoord(first[1])}|${roundCoord(
+        mid[0]
+      )},${roundCoord(mid[1])}|${roundCoord(last[0])},${roundCoord(last[1])}`;
+    }
+    case 'MultiLineString': {
+      const firstLine = geometry.coordinates[0];
+      if (!firstLine || firstLine.length === 0) return `${geometry.coordinates.length}:empty`;
+      const first = firstLine[0];
+      const lastLine = geometry.coordinates[geometry.coordinates.length - 1];
+      const last = lastLine?.[lastLine.length - 1] ?? first;
+      return `${geometry.coordinates.length}:${roundCoord(first[0])},${roundCoord(
+        first[1]
+      )}|${roundCoord(last[0])},${roundCoord(last[1])}`;
+    }
+    case 'Polygon': {
+      const ring = geometry.coordinates[0];
+      if (!ring || ring.length === 0) return 'empty';
+      const first = ring[0];
+      const mid = ring[Math.floor(ring.length / 2)];
+      return `${ring.length}:${roundCoord(first[0])},${roundCoord(first[1])}|${roundCoord(
+        mid[0]
+      )},${roundCoord(mid[1])}`;
+    }
+    case 'MultiPolygon': {
+      const ring = geometry.coordinates[0]?.[0];
+      if (!ring || ring.length === 0) return `${geometry.coordinates.length}:empty`;
+      const first = ring[0];
+      return `${geometry.coordinates.length}:${ring.length}:${roundCoord(first[0])},${roundCoord(
+        first[1]
+      )}`;
+    }
+    default:
+      return geometry.type;
+  }
+}
+
+function getFeatureDedupKey(feature: GeoJSON.Feature): string {
+  const props = (feature.properties ?? {}) as Record<string, unknown>;
+  const geomType = feature.geometry?.type ?? 'none';
+
+  if (feature.id !== undefined && feature.id !== null && String(feature.id).trim() !== '') {
+    return `fid:${geomType}:${String(feature.id).trim()}`;
+  }
+  if (props.id !== undefined && props.id !== null && String(props.id).trim() !== '') {
+    return `pid:${geomType}:${String(props.id).trim()}`;
+  }
+  if (props.osm_id !== undefined && props.osm_id !== null && String(props.osm_id).trim() !== '') {
+    const osmType = typeof props.osm_type === 'string' ? props.osm_type : '';
+    return `osm:${geomType}:${osmType}:${String(props.osm_id).trim()}`;
+  }
+
+  const kind = String(props.kind ?? '').trim().toLowerCase();
+  const colorKey = String(props.colorKey ?? '').trim().toLowerCase();
+  const name = String(props['name:pl'] ?? props.name ?? '').trim().toLowerCase();
+  const coordSig = feature.geometry ? getCoordinateSignature(feature.geometry) : 'none';
+  return `geo:${geomType}:${kind}:${colorKey}:${name}:${coordSig}`;
+}
+
+async function readMergedGeojson(
+  entryPath: string,
+  signal: AbortSignal
+): Promise<GeoJSON.FeatureCollection> {
+  const packsSnapshot = activeOfflinePacks;
+  const requestedBaseName = entryPath.toLowerCase().split('/').pop() ?? entryPath.toLowerCase();
+
+  const seenKeys = new Set<string>();
+  const mergedFeatures: GeoJSON.Feature[] = [];
+
+  for (const pack of packsSnapshot) {
+    if (signal.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+
+    const matchedPath = findGeojsonEntryInPack(pack, requestedBaseName);
+    if (!matchedPath) continue;
+
+    const blob = await getOfflinePackBlob(pack.id, matchedPath);
+    if (signal.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    if (!blob) continue;
+
+    try {
+      const text = await blob.text();
+      const parsed = JSON.parse(text) as Partial<GeoJSON.FeatureCollection>;
+      if (!parsed || !Array.isArray(parsed.features)) continue;
+
+      for (const feature of parsed.features) {
+        if (!feature || feature.type !== 'Feature' || !feature.geometry) continue;
+        const key = getFeatureDedupKey(feature);
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        mergedFeatures.push(feature);
+      }
+    } catch {
+      // Pomiń uszkodzony GeoJSON w pojedynczej paczce, aby pozostałe działały
+    }
+  }
+
+  return {
+    type: 'FeatureCollection',
+    features: mergedFeatures,
+  };
+}
+
+async function readMergedBinary(entryPath: string, signal: AbortSignal): Promise<ArrayBuffer> {
+  const packsSnapshot = activeOfflinePacks;
+  const tileMatch = entryPath.match(/^tiles\/(dem|hillshade)\/(\d+)\/(\d+)\/(\d+)\.[a-z0-9]+$/i);
+
+  if (tileMatch) {
+    const layerType = tileMatch[1].toLowerCase() as 'dem' | 'hillshade';
+    const z = Number(tileMatch[2]);
+    const x = Number(tileMatch[3]);
+    const y = Number(tileMatch[4]);
+    const tileBbox = tileToBbox(z, x, y);
+
+    for (const pack of packsSnapshot) {
+      if (signal.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+
+      const layerMeta =
+        layerType === 'dem' ? pack.manifest.layers.demTiles : pack.manifest.layers.hillshadeTiles;
+      if (!layerMeta) continue;
+      if (z < layerMeta.minZoom || z > layerMeta.maxZoom) continue;
+      if (!bboxesIntersect(tileBbox, pack.manifest.bbox)) continue;
+
+      const template =
+        layerMeta.pathTemplate ||
+        (layerType === 'dem' ? 'tiles/dem/{z}/{x}/{y}.png' : 'tiles/hillshade/{z}/{x}/{y}.png');
+      const resolvedPath = template
+        .replace('{z}', String(z))
+        .replace('{x}', String(x))
+        .replace('{y}', String(y));
+
+      const blob = await getOfflinePackBlob(pack.id, resolvedPath);
+      if (signal.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      if (blob) {
+        return await blob.arrayBuffer();
+      }
+    }
+
+    // Dla DEM nie zwracamy pustego/czarnego PNG (dałoby to sztuczny uskok wysokości na krawędzi)
+    if (layerType === 'dem') {
+      throw new Error(`Brak kafelka DEM w aktywnych paczkach offline: ${entryPath}`);
+    }
+    return getTransparentPngBuffer();
+  }
+
+  const genericTileMatch = entryPath.match(/\/(\d+)\/(\d+)\/(\d+)\.[a-z0-9]+$/i);
+  const genericBbox = genericTileMatch
+    ? tileToBbox(
+        Number(genericTileMatch[1]),
+        Number(genericTileMatch[2]),
+        Number(genericTileMatch[3])
+      )
+    : null;
+
+  for (const pack of packsSnapshot) {
+    if (signal.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    if (genericBbox && !bboxesIntersect(genericBbox, pack.manifest.bbox)) continue;
+
+    const blob = await getOfflinePackBlob(pack.id, entryPath);
+    if (signal.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    if (blob) {
+      return await blob.arrayBuffer();
+    }
+  }
+
+  if (entryPath.toLowerCase().startsWith('tiles/dem/')) {
+    throw new Error(`Brak kafelka DEM w aktywnych paczkach offline: ${entryPath}`);
+  }
+  return getTransparentPngBuffer();
+}
+
 export function ensureOfflineProtocol(): void {
-  if (isOfflineProtocolRegistered) return;
-  isOfflineProtocolRegistered = true;
+  if (!isOfflineProtocolRegistered) {
+    isOfflineProtocolRegistered = true;
 
-  maplibregl.addProtocol(
-    OFFLINE_PROTOCOL,
-    async (params: RequestParameters, abortController: AbortController) => {
-      if (abortController.signal.aborted) {
-        throw new DOMException('Aborted', 'AbortError');
-      }
+    maplibregl.addProtocol(
+      OFFLINE_PROTOCOL,
+      async (params: RequestParameters, abortController: AbortController) => {
+        if (abortController.signal.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
 
-      const parsed = parseOfflineUrl(params.url);
-      if (!parsed) {
-        throw new Error(`Nieprawidłowy adres zasobu offline: ${params.url}`);
-      }
+        const parsed = parseOfflineUrl(params.url);
+        if (!parsed) {
+          throw new Error(`Nieprawidłowy adres zasobu offline: ${params.url}`);
+        }
 
-      const { packId, entryPath } = parsed;
-      const lower = entryPath.toLowerCase();
-      const isJson =
-        params.type === 'json' ||
-        params.type === 'string' ||
-        lower.endsWith('.geojson') ||
-        lower.endsWith('.json');
+        const { packId, entryPath } = parsed;
+        const lower = entryPath.toLowerCase();
+        const isJson =
+          params.type === 'json' ||
+          params.type === 'string' ||
+          lower.endsWith('.geojson') ||
+          lower.endsWith('.json');
 
-      const blob = await getOfflinePackBlob(packId, entryPath);
+        // Tryb połączony dla wielu aktywnych paczek naraz
+        if (packId === OFFLINE_MERGED_PACK_ID) {
+          if (isJson) {
+            const merged = await readMergedGeojson(entryPath, abortController.signal);
+            return {
+              data: params.type === 'string' ? JSON.stringify(merged) : merged,
+            };
+          }
 
-      if (abortController.signal.aborted) {
-        throw new DOMException('Aborted', 'AbortError');
-      }
+          const data = await readMergedBinary(entryPath, abortController.signal);
+          return { data };
+        }
 
-      if (isJson) {
-        if (!blob) {
+        // Tryb pojedynczej paczki (kompatybilność wsteczna)
+        const blob = await getOfflinePackBlob(packId, entryPath);
+        if (abortController.signal.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
+
+        if (isJson) {
+          if (!blob) {
+            return {
+              data:
+                params.type === 'string'
+                  ? JSON.stringify(EMPTY_FEATURE_COLLECTION)
+                  : EMPTY_FEATURE_COLLECTION,
+            };
+          }
+
+          const text = await blob.text();
           return {
-            data:
-              params.type === 'string'
-                ? JSON.stringify(EMPTY_FEATURE_COLLECTION)
-                : EMPTY_FEATURE_COLLECTION,
+            data: params.type === 'string' ? text : JSON.parse(text),
           };
         }
 
-        const text = await blob.text();
-        return {
-          data: params.type === 'string' ? text : JSON.parse(text),
-        };
-      }
-
-      if (!blob) {
-        // Dla DEM nie zwracamy czarnego/pustego PNG (dałoby to sztuczny uskok wysokości na krawędzi)
-        if (lower.startsWith('tiles/dem/')) {
-          throw new Error(`Brak kafelka DEM w paczce offline: ${entryPath}`);
+        if (!blob) {
+          if (lower.startsWith('tiles/dem/')) {
+            throw new Error(`Brak kafelka DEM w paczce offline: ${entryPath}`);
+          }
+          return { data: getTransparentPngBuffer() };
         }
-        return { data: getTransparentPngBuffer() };
-      }
 
-      const data = await blob.arrayBuffer();
-      if (abortController.signal.aborted) {
-        throw new DOMException('Aborted', 'AbortError');
-      }
+        const data = await blob.arrayBuffer();
+        if (abortController.signal.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
 
-      return { data };
-    }
-  );
+        return { data };
+      }
+    );
+  }
+
+  if (!isOfflineVectorProtocolRegistered) {
+    isOfflineVectorProtocolRegistered = true;
+
+    maplibregl.addProtocol(
+      OFFLINE_VECTOR_PROTOCOL,
+      async (params: RequestParameters, abortController: AbortController) => {
+        if (abortController.signal.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
+
+        const parsed = parseVectorTileUrl(params.url);
+        if (!parsed) {
+          return { data: new ArrayBuffer(0) };
+        }
+
+        const { z, x, y } = parsed;
+        const tileBbox = tileToBbox(z, x, y);
+        const packsSnapshot = activeOfflinePacks;
+
+        for (const pack of packsSnapshot) {
+          if (abortController.signal.aborted) {
+            throw new DOMException('Aborted', 'AbortError');
+          }
+          if (!pack.manifest.layers.basemap) continue;
+          if (!bboxesIntersect(tileBbox, pack.manifest.bbox)) continue;
+
+          const archive = getPMTilesForPack(pack);
+          if (!archive) continue;
+
+          try {
+            const tile = await archive.getZxy(z, x, y, abortController.signal);
+            if (abortController.signal.aborted) {
+              throw new DOMException('Aborted', 'AbortError');
+            }
+            if (tile && tile.data && tile.data.byteLength > 0) {
+              // Kopia ArrayBuffer, ponieważ MapLibre transferuje bufor do Web Workera
+              return { data: tile.data.slice(0) };
+            }
+          } catch (err) {
+            if (isAbortError(err)) throw err;
+            // Przejdź do kolejnej paczki w przypadku błędu pojedynczego archiwum
+          }
+        }
+
+        return { data: new ArrayBuffer(0) };
+      }
+    );
+  }
 }
 
 export class IndexedDbPMTilesSource implements Source {

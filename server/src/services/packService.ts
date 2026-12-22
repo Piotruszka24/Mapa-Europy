@@ -50,6 +50,8 @@ export interface ExportPackInput {
   bbox: Bbox;
   minZoom?: number;
   maxZoom?: number;
+  includeDem?: boolean;
+  includeHillshade?: boolean;
 }
 
 export interface TileLayerSummary {
@@ -388,18 +390,23 @@ export class PackService {
       Math.min(DEFAULT_MAX_ZOOM, Math.round(input.maxZoom ?? DEFAULT_MAX_ZOOM))
     );
 
+    const includeDem = input.includeDem !== false;
+    const includeHillshade = input.includeHillshade !== false;
+
     const demMax = Math.min(maxZoom, hgtInfo.demMaxZoom);
     const hsMax = Math.min(maxZoom, hgtInfo.hillshadeMaxZoom);
 
-    if (hgtInfo.available) {
-      const plannedTiles =
-        countTilesInRange(bbox, minZoom, demMax) + countTilesInRange(bbox, minZoom, hsMax);
+    if (hgtInfo.available && (includeDem || includeHillshade)) {
+      const plannedDem = includeDem ? countTilesInRange(bbox, minZoom, demMax) : 0;
+      const plannedHs = includeHillshade ? countTilesInRange(bbox, minZoom, hsMax) : 0;
+      const plannedTiles = plannedDem + plannedHs;
       if (plannedTiles > MAX_TILES_PER_EXPORT) {
         throw new Error(
-          `Wybrany obszar jest zbyt duży (${plannedTiles} kafelków, limit: ${MAX_TILES_PER_EXPORT}). Zmniejsz prostokąt lub obniż maxZoom.`
+          `Wybrany obszar jest zbyt duży (${plannedTiles} kafelków, limit: ${MAX_TILES_PER_EXPORT}). Zmniejsz obszar, obniż maxZoom lub odznacz DEM / cieniowanie HD.`
         );
       }
     }
+
 
     this.exporting = true;
     await fsp.mkdir(this.packsDir, { recursive: true });
@@ -466,47 +473,54 @@ export class PackService {
         }
       }
 
-      // 4. Kafelki DEM i hillshade z HgtService (korzysta z cache v2)
+           // 4. Kafelki DEM i hillshade z HgtService (korzysta z cache v2)
       let demSummary: TileLayerSummary | null = null;
       let hsSummary: TileLayerSummary | null = null;
 
-      if (!hgtInfo.available) {
-        warnings.push('Brak plików .hgt w server/lidar-raw/ — pominięto kafelki DEM i cieniowania.');
-      } else {
-        const demCount = await this.appendTiles(
-          archive,
-          'dem',
-          bbox,
-          minZoom,
-          demMax,
-          (z, x, y) => hgtService.getDemTile(z, x, y)
-        );
-        if (demCount > 0) {
-          demSummary = {
-            count: demCount,
-            minZoom,
-            maxZoom: demMax,
-            pathTemplate: 'tiles/dem/{z}/{x}/{y}.png',
-          };
-        }
+      if (includeDem || includeHillshade) {
+        if (!hgtInfo.available) {
+          warnings.push('Brak plików .hgt w server/lidar-raw/ — pominięto kafelki DEM i cieniowania.');
+        } else {
+          if (includeDem) {
+            const demCount = await this.appendTiles(
+              archive,
+              'dem',
+              bbox,
+              minZoom,
+              demMax,
+              (z, x, y) => hgtService.getDemTile(z, x, y)
+            );
+            if (demCount > 0) {
+              demSummary = {
+                count: demCount,
+                minZoom,
+                maxZoom: demMax,
+                pathTemplate: 'tiles/dem/{z}/{x}/{y}.png',
+              };
+            }
+          }
 
-        const hsCount = await this.appendTiles(
-          archive,
-          'hillshade',
-          bbox,
-          minZoom,
-          hsMax,
-          (z, x, y) => hgtService.getHillshadeTile(z, x, y)
-        );
-        if (hsCount > 0) {
-          hsSummary = {
-            count: hsCount,
-            minZoom,
-            maxZoom: hsMax,
-            pathTemplate: 'tiles/hillshade/{z}/{x}/{y}.png',
-          };
+          if (includeHillshade) {
+            const hsCount = await this.appendTiles(
+              archive,
+              'hillshade',
+              bbox,
+              minZoom,
+              hsMax,
+              (z, x, y) => hgtService.getHillshadeTile(z, x, y)
+            );
+            if (hsCount > 0) {
+              hsSummary = {
+                count: hsCount,
+                minZoom,
+                maxZoom: hsMax,
+                pathTemplate: 'tiles/hillshade/{z}/{x}/{y}.png',
+              };
+            }
+          }
         }
       }
+
 
       // 5. Manifest i zamknięcie archiwum
       const manifest: PackManifest = {

@@ -1,11 +1,18 @@
-import type { StyleSpecification } from 'maplibre-gl';
+import type { ExpressionSpecification, StyleSpecification } from 'maplibre-gl';
 import { getServerBaseUrl } from '../services/serverApi';
-import type { OfflinePackMeta } from '../services/offlinePackStore';
+import { getCombinedBbox, type OfflinePackMeta } from '../services/offlinePackStore';
 import type { MapSourceMode, ServerStatus } from '../types/map';
-import { getOfflinePMTilesUrl, getOfflineResourceUrl } from './offlineProtocol';
+import {
+  getOfflineMergedVectorTileUrl,
+  getOfflineResourceUrl,
+  OFFLINE_MERGED_PACK_ID,
+} from './offlineProtocol';
 
 // Szybki podkład wektorowy całej Europy (OpenFreeMap)
 export const ONLINE_BASEMAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
+
+// Źródło kafelków wektorowych całej Europy (OpenFreeMap / schemat OpenMapTiles)
+export const ONLINE_OPENFREEMAP_TILES_URL = 'https://tiles.openfreemap.org/planet';
 
 // Oficjalna warstwa szlaków pieszych Europy (Waymarked Trails – używana online)
 export const ONLINE_TRAILS_TILE_URL = 'https://tile.waymarkedtrails.org/hiking/{z}/{x}/{y}.png';
@@ -75,7 +82,7 @@ export const OVERLAY_IDS = {
 export function getActiveDemConfig(
   serverStatus: ServerStatus | null,
   sourceMode: MapSourceMode = 'online',
-  activeOfflinePack: OfflinePackMeta | null = null
+  activeOfflinePacks: OfflinePackMeta[] = []
 ): {
   tileUrl: string;
   minzoom?: number;
@@ -83,18 +90,29 @@ export function getActiveDemConfig(
   bounds?: [number, number, number, number];
   isLocal: boolean;
 } {
-  if (sourceMode === 'offline' && activeOfflinePack?.manifest.layers.demTiles) {
-    const dem = activeOfflinePack.manifest.layers.demTiles;
-    return {
-      tileUrl: getOfflineResourceUrl(
-        activeOfflinePack.id,
-        dem.pathTemplate || 'tiles/dem/{z}/{x}/{y}.png'
-      ),
-      minzoom: dem.minZoom,
-      maxzoom: dem.maxZoom,
-      bounds: activeOfflinePack.manifest.bbox,
-      isLocal: true,
-    };
+  if (sourceMode === 'offline') {
+    const demPacks = activeOfflinePacks.filter((pack) => Boolean(pack.manifest.layers.demTiles));
+    if (demPacks.length > 0) {
+      const minzoom = Math.min(...demPacks.map((p) => p.manifest.layers.demTiles!.minZoom));
+      const maxzoom = Math.max(...demPacks.map((p) => p.manifest.layers.demTiles!.maxZoom));
+      const bounds = getCombinedBbox(demPacks) ?? undefined;
+      const versionKey = demPacks
+        .map((p) => p.id)
+        .sort()
+        .join(',');
+
+      return {
+        tileUrl: getOfflineResourceUrl(
+          OFFLINE_MERGED_PACK_ID,
+          'tiles/dem/{z}/{x}/{y}.png',
+          versionKey
+        ),
+        minzoom,
+        maxzoom,
+        ...(bounds ? { bounds } : {}),
+        isLocal: true,
+      };
+    }
   }
 
   if (sourceMode === 'pc-local') {
@@ -127,6 +145,508 @@ export function getActiveDemConfig(
     isLocal: false,
   };
 }
+
+
+/**
+ * Jasny styl alpejski dla mapy Online (OpenFreeMap / OpenMapTiles).
+ * Odwzorowuje paletę z buildLocalPcStyle; warstwa water-fill zachowuje tę samą nazwę,
+ * aby faktury terenu, hillshade i warstwice trafiały pod wodę.
+ */
+export function buildOnlineAlpineStyle(): StyleSpecification {
+  const nameExpr: ExpressionSpecification = [
+    'coalesce',
+    ['get', 'name:pl'],
+    ['get', 'name'],
+    ['get', 'name:latin'],
+    '',
+  ];
+
+  return {
+    version: 8,
+    name: 'EuroMap Alpine Topo (Online OpenFreeMap)',
+    glyphs: VECTOR_GLYPHS_URL,
+    sources: {
+      openmaptiles: {
+        type: 'vector',
+        url: ONLINE_OPENFREEMAP_TILES_URL,
+        attribution: '© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors',
+      },
+    },
+    layers: [
+      {
+        id: 'background',
+        type: 'background',
+        paint: { 'background-color': '#f5f4ee' },
+      },
+      // Parki narodowe i rezerwaty (pod skałami i lodowcami, żeby nie barwić szczytów na zielono)
+      {
+        id: 'park-protected',
+        type: 'fill',
+        source: 'openmaptiles',
+        'source-layer': 'park',
+        filter: [
+          'in',
+          ['get', 'class'],
+          ['literal', ['national_park', 'nature_reserve', 'protected_area']],
+        ],
+        paint: { 'fill-color': '#b5d692', 'fill-opacity': 0.26 },
+      },
+      {
+        id: 'landcover-grass',
+        type: 'fill',
+        source: 'openmaptiles',
+        'source-layer': 'landcover',
+        filter: ['==', ['get', 'class'], 'grass'],
+        paint: { 'fill-color': '#e4efcf', 'fill-opacity': 0.85 },
+      },
+      {
+        id: 'landcover-forest',
+        type: 'fill',
+        source: 'openmaptiles',
+        'source-layer': 'landcover',
+        filter: ['==', ['get', 'class'], 'wood'],
+        paint: { 'fill-color': '#b9db96', 'fill-opacity': 0.94 },
+      },
+      // Kosodrzewina, zarośla i wrzosowiska (po lesie i trawie — niezależnie od wartości class w OMT)
+      {
+        id: 'landcover-scrub',
+        type: 'fill',
+        source: 'openmaptiles',
+        'source-layer': 'landcover',
+        filter: ['in', ['get', 'subclass'], ['literal', ['scrub', 'heath']]],
+        paint: { 'fill-color': '#d6e6bc', 'fill-opacity': 0.86 },
+      },
+      {
+        id: 'landcover-rock',
+        type: 'fill',
+        source: 'openmaptiles',
+        'source-layer': 'landcover',
+        filter: ['in', ['get', 'class'], ['literal', ['rock', 'sand']]],
+        paint: { 'fill-color': '#c7c4bc', 'fill-opacity': 0.88 },
+      },
+      {
+        id: 'landcover-glacier',
+        type: 'fill',
+        source: 'openmaptiles',
+        'source-layer': 'landcover',
+        filter: ['==', ['get', 'class'], 'ice'],
+        paint: { 'fill-color': '#deeffd', 'fill-opacity': 0.95 },
+      },
+      {
+        id: 'landuse-park',
+        type: 'fill',
+        source: 'openmaptiles',
+        'source-layer': 'landuse',
+        filter: [
+          'in',
+          ['get', 'class'],
+          ['literal', ['park', 'village_green', 'recreation_ground']],
+        ],
+        paint: { 'fill-color': '#b5d692', 'fill-opacity': 0.36 },
+      },
+      {
+        id: 'landuse-urban',
+        type: 'fill',
+        source: 'openmaptiles',
+        'source-layer': 'landuse',
+        filter: [
+          'in',
+          ['get', 'class'],
+          ['literal', ['residential', 'commercial', 'industrial', 'retail', 'suburb', 'neighbourhood']],
+        ],
+        paint: { 'fill-color': '#e9e3d6', 'fill-opacity': 0.78 },
+      },
+      // Jeziora, stawy i większe rzeki (NAD hillshade i warstwicami)
+      {
+        id: 'water-fill',
+        type: 'fill',
+        source: 'openmaptiles',
+        'source-layer': 'water',
+        paint: { 'fill-color': '#8cc6f2' },
+      },
+      {
+        id: 'waterway-river',
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'waterway',
+        filter: ['in', ['get', 'class'], ['literal', ['river', 'canal']]],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': '#4997d6',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 7, 0.75, 14, 2.5],
+        },
+      },
+      {
+        id: 'waterway-stream',
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'waterway',
+        minzoom: 10,
+        filter: ['in', ['get', 'class'], ['literal', ['stream', 'ditch', 'drain']]],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': '#4997d6',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 10, 0.65, 14, 1.6],
+        },
+      },
+      {
+        id: 'buildings',
+        type: 'fill',
+        source: 'openmaptiles',
+        'source-layer': 'building',
+        minzoom: 13,
+        paint: { 'fill-color': '#c4bfb4', 'fill-outline-color': '#928c7f' },
+      },
+      // Ścieżki i chodniki
+      {
+        id: 'roads-path-casing',
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'transportation',
+        minzoom: 11,
+        filter: ['==', ['get', 'class'], 'path'],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': '#ffffff',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1.5, 15, 2.8],
+          'line-opacity': 0.55,
+        },
+      },
+      {
+        id: 'roads-path',
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'transportation',
+        minzoom: 11,
+        filter: ['==', ['get', 'class'], 'path'],
+        paint: {
+          'line-color': '#57534e',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 11, 0.85, 15, 1.7],
+          'line-dasharray': [2.2, 2.0],
+        },
+      },
+      // Drogi leśne i polne
+      {
+        id: 'roads-track',
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'transportation',
+        minzoom: 10,
+        filter: ['==', ['get', 'class'], 'track'],
+        paint: {
+          'line-color': '#78716c',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 10, 0.9, 15, 2.3],
+          'line-dasharray': [4, 2],
+        },
+      },
+      // Linie kolejowe
+      {
+        id: 'roads-rail',
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'transportation',
+        minzoom: 9,
+        filter: ['==', ['get', 'class'], 'rail'],
+        paint: {
+          'line-color': '#52525b',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.9, 14, 2.2],
+        },
+      },
+      {
+        id: 'roads-rail-dash',
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'transportation',
+        minzoom: 11,
+        filter: ['==', ['get', 'class'], 'rail'],
+        paint: {
+          'line-color': '#ffffff',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 11, 0.7, 14, 1.3],
+          'line-dasharray': [3, 3],
+        },
+      },
+      // Kolejki linowe i wyciągi
+      {
+        id: 'roads-aerialway',
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'transportation',
+        minzoom: 11,
+        filter: ['==', ['get', 'class'], 'aerialway'],
+        paint: {
+          'line-color': '#334155',
+          'line-width': 1.4,
+          'line-dasharray': [1, 3],
+        },
+      },
+      // Drogi lokalne i średnie
+      {
+        id: 'roads-minor-casing',
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'transportation',
+        filter: ['in', ['get', 'class'], ['literal', ['service', 'minor', 'tertiary', 'secondary']]],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': '#94a3b8',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 9, 1.4, 15, 5.2],
+        },
+      },
+      {
+        id: 'roads-minor',
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'transportation',
+        filter: ['in', ['get', 'class'], ['literal', ['service', 'minor', 'tertiary', 'secondary']]],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': '#ffffff',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.8, 15, 3.8],
+        },
+      },
+      // Drogi główne i autostrady
+      {
+        id: 'roads-major-casing',
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'transportation',
+        filter: ['in', ['get', 'class'], ['literal', ['primary', 'trunk', 'motorway']]],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': '#b45309',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 6, 1.5, 14, 6.2],
+        },
+      },
+      {
+        id: 'roads-major',
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'transportation',
+        filter: ['in', ['get', 'class'], ['literal', ['primary', 'trunk', 'motorway']]],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': '#fbbf24',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 6, 0.9, 14, 4.5],
+        },
+      },
+      // Granice administracyjne i państwowe
+      {
+        id: 'boundary-region',
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'boundary',
+        minzoom: 7,
+        filter: ['all', ['==', ['get', 'admin_level'], 4], ['!=', ['get', 'maritime'], 1]],
+        paint: {
+          'line-color': '#7e22ce',
+          'line-width': 0.9,
+          'line-dasharray': [3, 3],
+          'line-opacity': 0.24,
+        },
+      },
+      {
+        id: 'boundary-country',
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'boundary',
+        filter: ['all', ['==', ['get', 'admin_level'], 2], ['!=', ['get', 'maritime'], 1]],
+        paint: {
+          'line-color': '#7e22ce',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 6, 1.0, 13, 2.0],
+          'line-dasharray': [5, 3],
+          'line-opacity': 0.58,
+        },
+      },
+      // Etykiety rzek i potoków (pierwsza warstwa symbol — szlaki i urwiska trafiają pod nią)
+      {
+        id: 'online-labels-waterways',
+        type: 'symbol',
+        source: 'openmaptiles',
+        'source-layer': 'waterway',
+        minzoom: 11,
+        filter: [
+          'all',
+          ['in', ['get', 'class'], ['literal', ['river', 'canal', 'stream']]],
+          ['!=', nameExpr, ''],
+        ],
+        layout: {
+          'symbol-placement': 'line',
+          'symbol-spacing': 360,
+          'text-field': nameExpr as never,
+          'text-font': ['Noto Sans Italic'],
+          'text-size': ['interpolate', ['linear'], ['zoom'], 11, 9.5, 15, 11.5],
+          'text-max-angle': 30,
+        },
+        paint: {
+          'text-color': '#0b4f7c',
+          'text-halo-color': 'rgba(255, 255, 255, 0.92)',
+          'text-halo-width': 1.6,
+        },
+      },
+      // Etykiety jezior i stawów
+      {
+        id: 'online-labels-water',
+        type: 'symbol',
+        source: 'openmaptiles',
+        'source-layer': 'water_name',
+        minzoom: 10,
+        filter: [
+          'all',
+          ['in', ['get', 'class'], ['literal', ['lake', 'pond', 'reservoir']]],
+          ['!=', nameExpr, ''],
+        ],
+        layout: {
+          'text-field': nameExpr as never,
+          'text-font': ['Noto Sans Italic'],
+          'text-size': ['interpolate', ['linear'], ['zoom'], 10, 9.5, 15, 12.5],
+          'text-max-width': 9,
+          'text-padding': 4,
+        },
+        paint: {
+          'text-color': '#0b4f7c',
+          'text-halo-color': 'rgba(255, 255, 255, 0.94)',
+          'text-halo-width': 2.0,
+        },
+      },
+      // Etykiety szczytów i przełęczy (z wysokością ele)
+      {
+        id: 'online-labels-peaks',
+        type: 'symbol',
+        source: 'openmaptiles',
+        'source-layer': 'mountain_peak',
+        minzoom: 10.5,
+        filter: [
+          'all',
+          ['in', ['get', 'class'], ['literal', ['peak', 'volcano', 'saddle']]],
+          ['!=', nameExpr, ''],
+        ],
+        layout: {
+          'symbol-sort-key': ['coalesce', ['get', 'rank'], 999],
+          'text-field': [
+            'case',
+            [
+              'all',
+              ['has', 'ele'],
+              ['!=', ['get', 'ele'], null],
+              ['!=', ['to-string', ['get', 'ele']], ''],
+            ],
+            [
+              'format',
+              nameExpr,
+              {},
+              '\n',
+              {},
+              ['to-string', ['get', 'ele']],
+              { 'font-scale': 0.88, 'text-color': '#44403c' },
+            ],
+            nameExpr,
+          ] as never,
+          'text-font': [
+            'case',
+            ['==', ['get', 'class'], 'saddle'],
+            ['literal', ['Noto Sans Italic']],
+            ['literal', ['Noto Sans Medium']],
+          ],
+          'text-size': [
+            'interpolate',
+            ['linear'],
+            ['zoom'],
+            10.5,
+            ['case', ['>=', ['coalesce', ['get', 'ele'], 0], 2200], 10.5, 9],
+            14.5,
+            ['case', ['>=', ['coalesce', ['get', 'ele'], 0], 2200], 13, 11],
+          ],
+          'text-line-height': 1.1,
+          'text-max-width': 11,
+          'text-padding': 4,
+        },
+        paint: {
+          'text-color': [
+            'case',
+            ['==', ['get', 'class'], 'saddle'],
+            '#3f3b37',
+            '#18181b',
+          ],
+          'text-halo-color': 'rgba(255, 255, 255, 0.96)',
+          'text-halo-width': 2.3,
+        },
+      },
+      // Miejscowości i miasta
+      {
+        id: 'online-labels-places',
+        type: 'symbol',
+        source: 'openmaptiles',
+        'source-layer': 'place',
+        filter: [
+          'all',
+          [
+            'in',
+            ['get', 'class'],
+            [
+              'literal',
+              [
+                'city',
+                'town',
+                'village',
+                'hamlet',
+                'suburb',
+                'quarter',
+                'neighbourhood',
+                'isolated_dwelling',
+              ],
+            ],
+          ],
+          ['!=', nameExpr, ''],
+        ],
+        layout: {
+          'symbol-sort-key': ['coalesce', ['get', 'rank'], 999],
+          'text-field': nameExpr as never,
+          'text-font': ['Noto Sans Medium'],
+          'text-size': [
+            'match',
+            ['get', 'class'],
+            'city',
+            15,
+            'town',
+            13,
+            'village',
+            11.5,
+            10.5,
+          ],
+          'text-padding': 4,
+        },
+        paint: {
+          'text-color': '#0f172a',
+          'text-halo-color': 'rgba(255, 255, 255, 0.94)',
+          'text-halo-width': 2.1,
+        },
+      },
+      // Nazwy państw (nieklikalne, widoczne przy dużym oddaleniu)
+      {
+        id: 'online-labels-countries',
+        type: 'symbol',
+        source: 'openmaptiles',
+        'source-layer': 'place',
+        maxzoom: 8,
+        filter: ['all', ['==', ['get', 'class'], 'country'], ['!=', nameExpr, '']],
+        layout: {
+          'symbol-sort-key': ['coalesce', ['get', 'rank'], 99],
+          'text-field': nameExpr as never,
+          'text-font': ['Noto Sans Medium'],
+          'text-transform': 'uppercase',
+          'text-letter-spacing': 0.08,
+          'text-size': ['interpolate', ['linear'], ['zoom'], 3, 10, 7, 13],
+        },
+        paint: {
+          'text-color': '#334155',
+          'text-halo-color': 'rgba(255, 255, 255, 0.9)',
+          'text-halo-width': 1.8,
+        },
+      },
+    ],
+  };
+}
+
 
 /**
  * Kontrastowy styl alpejski dla lokalnych plików Protomaps PMTiles (zbliżony do Mapy.com).
@@ -443,20 +963,35 @@ export async function precacheOfflineFonts(): Promise<void> {
 }
 
 export function buildOfflinePackStyle(
-  packId: string,
-  hasBasemap: boolean
+  activePacks: OfflinePackMeta[]
 ): StyleSpecification {
   const base = structuredClone(buildLocalPcStyle('__offline__.pmtiles'));
 
   base.name = 'EuroMap Alpine Topo (Offline)';
   base.glyphs = getOfflineGlyphsUrl();
 
-  if (hasBasemap) {
+  const basemapPacks = activePacks.filter((pack) => Boolean(pack.manifest.layers.basemap));
+
+  if (basemapPacks.length > 0) {
+    const bounds = getCombinedBbox(basemapPacks) ?? undefined;
+    const minzoom = Math.max(0, Math.min(...basemapPacks.map((p) => p.manifest.minZoom)));
+    const maxzoom = Math.max(...basemapPacks.map((p) => p.manifest.maxZoom));
+    const versionKey = basemapPacks
+      .map((p) => p.id)
+      .sort()
+      .join(',');
+
     base.sources = {
       protomaps: {
         type: 'vector',
-        url: getOfflinePMTilesUrl(packId),
-        attribution: '© OpenStreetMap contributors (Offline .mapack)',
+        tiles: [getOfflineMergedVectorTileUrl(versionKey)],
+        minzoom,
+        maxzoom,
+        ...(bounds ? { bounds } : {}),
+        attribution:
+          basemapPacks.length > 1
+            ? `© OpenStreetMap contributors (${basemapPacks.length} paczki .mapack)`
+            : '© OpenStreetMap contributors (Offline .mapack)',
       },
     };
   } else {
@@ -466,3 +1001,4 @@ export function buildOfflinePackStyle(
 
   return base;
 }
+

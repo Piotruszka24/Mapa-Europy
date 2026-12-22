@@ -6,7 +6,6 @@ import {
   Car,
   ChevronUp,
   Footprints,
-  Globe,
   HardDrive,
   Layers,
   Loader2,
@@ -16,12 +15,10 @@ import {
   Mountain,
   Route,
   Search,
-  Server,
-  Smartphone,
   Waves,
   X,
 } from 'lucide-react';
-import { ControlPanel, type ControlPanelProps } from './ControlPanel';
+import { ControlPanel, SourceModeSelector, type ControlPanelProps } from './ControlPanel';
 import { RoutePanel, type RoutePanelProps } from './RoutePanel';
 import { MobileBottomSheet, type SheetSnap } from './MobileBottomSheet';
 import { PlaceDetailsCard } from './PlaceDetailsCard';
@@ -40,7 +37,6 @@ interface MobileChromeProps {
   onClosePlace: () => void;
   onAddPlaceToRoute: (place: SelectedPlace) => void;
   onSetPlaceAsStart: (place: SelectedPlace) => void;
-
 }
 
 function formatDistance(meters: number): string {
@@ -66,7 +62,6 @@ export function MobileChrome({
   onClosePlace,
   onAddPlaceToRoute,
   onSetPlaceAsStart,
-
 }: MobileChromeProps) {
   const [overlaySheet, setOverlaySheet] = useState<OverlaySheet>('none');
   const [menuTab, setMenuTab] = useState<MenuTab>('map');
@@ -92,10 +87,9 @@ export function MobileChrome({
 
   const hasRouteOrWaypoints = Boolean(route || waypoints.length > 0);
   const hasAnalysis = Boolean(analysis && analysis.totalDistanceM > 0);
-   const showPlaceSheet = overlaySheet === 'none' && Boolean(selectedPlace) && !isRouteStatsOpen;
+  const showPlaceSheet = overlaySheet === 'none' && Boolean(selectedPlace) && !isRouteStatsOpen;
   const showRouteSheet =
     overlaySheet === 'none' && !showPlaceSheet && hasRouteOrWaypoints && !isRouteStatsOpen;
-
 
   // Reset stanu karty po wyczyszczeniu trasy
   useEffect(() => {
@@ -153,15 +147,19 @@ export function MobileChrome({
       setOverlaySheet('none');
       controlPanelProps.onOpenShareApp();
     },
-
+    onSourceSelectionModeChange: (nextMode) => {
+      if (nextMode === 'offline' && controlPanelProps.activeOfflinePacks.length === 0) {
+        setOverlaySheet('none');
+      }
+      controlPanelProps.onSourceSelectionModeChange(nextMode);
+    },
   };
 
-
+  const showPcControls =
+    !controlPanelProps.isStandalonePwa && Boolean(controlPanelProps.serverStatus);
   const canUseLocalPc = Boolean(controlPanelProps.serverStatus?.hasLocalBasemap);
-  const hasOfflineVectorTrails = Boolean(
-    controlPanelProps.activeOfflinePack?.manifest.layers.geojson.some((entry) =>
-      entry.endsWith('topo-trails.geojson')
-    )
+  const hasOfflineVectorTrails = controlPanelProps.activeOfflinePacks.some((pack) =>
+    pack.manifest.layers.geojson.some((entry) => entry.endsWith('topo-trails.geojson'))
   );
   const usingVectorTrails = Boolean(
     (controlPanelProps.serverStatus?.hasLocalVectorTrails &&
@@ -284,72 +282,16 @@ export function MobileChrome({
         subtitle="Źródło podkładu i nakładki topograficzne"
       >
         <div className="p-4 space-y-4">
-          <div className="space-y-1.5">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Źródło podkładu
-            </span>
-            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={() => controlPanelProps.onSourceModeChange('online')}
-                className={`flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-lg text-[11px] font-medium leading-tight transition ${
-                  controlPanelProps.sourceMode === 'online'
-                    ? 'bg-emerald-600 text-white shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-                }`}
-              >
-                <Globe className="w-3.5 h-3.5" />
-                Online
-              </button>
-              <button
-                type="button"
-                onClick={() => canUseLocalPc && controlPanelProps.onSourceModeChange('pc-local')}
-                disabled={!canUseLocalPc}
-                className={`flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-lg text-[11px] font-medium leading-tight transition ${
-                  controlPanelProps.sourceMode === 'pc-local'
-                    ? 'bg-emerald-600 text-white shadow-sm'
-                    : canUseLocalPc
-                      ? 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
-                      : 'text-slate-400 dark:text-slate-600 cursor-not-allowed'
-                }`}
-              >
-                <Server className="w-3.5 h-3.5" />
-                Lokalny PC
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (!controlPanelProps.activeOfflinePack) {
-                    setOverlaySheet('none');
-                  }
-                  controlPanelProps.onSourceModeChange('offline');
-                }}
-                className={`flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-lg text-[11px] font-medium leading-tight transition ${
-                  controlPanelProps.sourceMode === 'offline'
-                    ? 'bg-emerald-600 text-white shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
-                }`}
-              >
-                <Smartphone className="w-3.5 h-3.5" />
-                Offline (Tel.)
-              </button>
-            </div>
-
-            {controlPanelProps.sourceMode === 'offline' && controlPanelProps.activeOfflinePack && (
-              <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 text-[11px] text-emerald-800 dark:text-emerald-200">
-                <span className="truncate">
-                  Aktywna: {controlPanelProps.activeOfflinePack.manifest.name}
-                </span>
-                <button
-                  type="button"
-                  onClick={wrappedControlPanelProps.onOpenOfflinePacks}
-                  className="text-emerald-700 dark:text-emerald-300 underline underline-offset-2 shrink-0"
-                >
-                  Zmień
-                </button>
-              </div>
-            )}
-          </div>
+          <SourceModeSelector
+            sourceMode={wrappedControlPanelProps.sourceMode}
+            sourceSelectionMode={wrappedControlPanelProps.sourceSelectionMode}
+            onSourceSelectionModeChange={wrappedControlPanelProps.onSourceSelectionModeChange}
+            activeOfflinePacks={wrappedControlPanelProps.activeOfflinePacks}
+            onOpenOfflinePacks={wrappedControlPanelProps.onOpenOfflinePacks}
+            isOnline={wrappedControlPanelProps.isOnline}
+            showPcControls={showPcControls}
+            canUseLocalPc={canUseLocalPc}
+          />
 
           <div className="space-y-2">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -635,7 +577,7 @@ export function MobileChrome({
         )}
       </MobileBottomSheet>
 
-            {/* Karta 4: Szczegóły wybranego miejsca (bez przyciemnienia tła — mapa i pinezka zostają widoczne) */}
+      {/* Karta 4: Szczegóły wybranego miejsca (bez przyciemnienia tła — mapa i pinezka zostają widoczne) */}
       <MobileBottomSheet
         isOpen={showPlaceSheet}
         snap="peek"
@@ -658,7 +600,6 @@ export function MobileChrome({
       >
         {null}
       </MobileBottomSheet>
-
     </div>
   );
 }

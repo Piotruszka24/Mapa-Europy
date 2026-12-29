@@ -13,7 +13,7 @@ import {
 import { SLOPE_BUCKET_DEFS } from '../services/routeAnalysis';
 import type { AnalyzedRoutePoint, RouteAnalysis, RouteColorMode } from '../types/analysis';
 
-type ScaleMode = 'fit' | '1:2' | '1:1';
+type ScaleMode = 'fit' | '200' | '500';
 
 interface ElevationChartProps {
   analysis: RouteAnalysis;
@@ -185,22 +185,21 @@ export function ElevationChart({
   const ySpan = yBounds.maxY - yBounds.minY;
   const basePlotW = Math.max(10, viewportSize.width - PAD_LEFT - PAD_RIGHT);
 
-  const { plotW, isClamped } = useMemo(() => {
-    if (scaleMode === 'fit' || totalDistanceM <= 0 || ySpan <= 0) {
+    const { plotW, isClamped } = useMemo(() => {
+    if (scaleMode === 'fit' || totalDistanceM <= 0) {
       return { plotW: basePlotW, isClamped: false };
     }
-    const pxPerMeterY = plotH / ySpan;
-    const factor = scaleMode === '1:1' ? 1 : 0.5;
-    const desiredW = Math.max(basePlotW, Math.round(totalDistanceM * pxPerMeterY * factor));
+    const pxPerKm = Number(scaleMode);
+    const desiredW = Math.round((totalDistanceM / 1000) * pxPerKm);
     const maxCssPlotW = Math.max(
       basePlotW,
       Math.floor(MAX_CANVAS_PHYSICAL_WIDTH / dpr) - PAD_RIGHT
     );
     return {
-      plotW: Math.min(desiredW, maxCssPlotW),
+      plotW: Math.max(basePlotW, Math.min(desiredW, maxCssPlotW)),
       isClamped: desiredW > maxCssPlotW,
     };
-  }, [scaleMode, totalDistanceM, ySpan, plotH, basePlotW, dpr]);
+  }, [scaleMode, totalDistanceM, basePlotW, dpr]);
 
   const canvasCssW = plotW + PAD_RIGHT;
   const canvasCssH = viewportSize.height;
@@ -569,19 +568,19 @@ export function ElevationChart({
 
         <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
           {/* Przełącznik skali: Dopasuj / 1:2 / 1:1 */}
-          <div
+                    <div
             className="flex items-center gap-0.5 bg-slate-100 dark:bg-slate-950/90 p-0.5 rounded-lg border border-slate-200 dark:border-slate-800"
             title={
               isClamped
                 ? 'Skala ograniczona maksymalną szerokością wykresu przeglądarki'
-                : 'Skala pozioma wykresu (1:1 = rzeczywista stromość)'
+                : 'Skala pozioma: stała liczba pikseli na 1 km (przewijanie w bok)'
             }
           >
             {(
               [
                 { id: 'fit', label: 'Dopasuj' },
-                { id: '1:2', label: '1:2' },
-                { id: '1:1', label: '1:1' },
+                { id: '200', label: '200/km' },
+                { id: '500', label: '500/km' },
               ] as const
             ).map((opt) => (
               <button

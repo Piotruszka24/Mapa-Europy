@@ -1,4 +1,6 @@
 import { getServerBaseUrl } from './serverApi';
+import type { OfflinePackMeta } from './offlinePackStore';
+import { calculateOfflineGraphRoute } from './offlineRouting';
 import type {
   BreakdownItem,
   RouteData,
@@ -40,6 +42,8 @@ interface ValhallaResponse {
 
 export interface CalculateRouteOptions {
   useLocalServer?: boolean;
+  activeOfflinePacks?: OfflinePackMeta[];
+  preferOffline?: boolean;
 }
 
 const SURFACE_LABELS: Record<string, string> = {
@@ -593,7 +597,17 @@ export async function calculateRoute(
     throw new Error('Dodaj co najmniej 2 punkty, aby wyznaczyć trasę.');
   }
 
-  if (options?.useLocalServer) {
+  const tryOfflineGraph = async (): Promise<RouteData | null> => {
+    if (!options?.activeOfflinePacks || options.activeOfflinePacks.length === 0) {
+      return null;
+    }
+    return calculateOfflineGraphRoute(waypoints, profile, options.activeOfflinePacks);
+  };
+
+  const isOffline =
+    Boolean(options?.preferOffline) || (typeof navigator !== 'undefined' && !navigator.onLine);
+
+  if (options?.useLocalServer && !isOffline) {
     try {
       return await fetchLocalServerRoute(waypoints, profile, signal);
     } catch (err) {
@@ -601,7 +615,9 @@ export async function calculateRoute(
     }
   }
 
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+  if (isOffline) {
+    const offlineRoute = await tryOfflineGraph();
+    if (offlineRoute) return offlineRoute;
     return buildStraightLineRoute(waypoints, profile);
   }
 
@@ -617,5 +633,9 @@ export async function calculateRoute(
     if (isAbortError(err)) throw err;
   }
 
+  const offlineRoute = await tryOfflineGraph();
+  if (offlineRoute) return offlineRoute;
+
   return buildStraightLineRoute(waypoints, profile);
 }
+

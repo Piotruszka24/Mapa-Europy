@@ -7,11 +7,13 @@
   ],
   "scripts": {
     "dev": "concurrently -n SERVER,CLIENT -c cyan,green \"npm run dev -w server\" \"npm run dev -w client\"",
-    "build": "npm run build -w server && npm run build -w client"
+    "build": "npm run build -w server && npm run build -w client",
+    "build:portable": "node scripts/build-portable.mjs"
   },
   "devDependencies": {
     "concurrently": "^9.1.0"
   },
+  
   "allowScripts": {
     "esbuild@0.28.2": true,
     "esbuild@0.21.5": true

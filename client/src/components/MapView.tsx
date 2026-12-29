@@ -36,6 +36,7 @@ interface MapViewProps {
   serverStatus: ServerStatus | null;
   activeOfflinePacks: OfflinePackMeta[];
   offlineFocusRequest?: { packId: string; seq: number } | null;
+  restrictOfflineBounds?: boolean;
   layers: LayerVisibility;
   isPlanningMode: boolean;
   waypoints: Waypoint[];
@@ -218,6 +219,71 @@ const EMPTY_FEATURE_COLLECTION: GeoJSON.FeatureCollection = {
   type: 'FeatureCollection',
   features: [],
 };
+
+const OFFLINE_MASK_IDS = {
+  maskSource: 'euromap-offline-mask-source',
+  maskFillLayer: 'euromap-offline-mask-fill',
+  outlineSource: 'euromap-offline-outline-source',
+  outlineLineLayer: 'euromap-offline-outline-line',
+} as const;
+
+function packsToInverseMask(packs: OfflinePackMeta[]): GeoJSON.FeatureCollection {
+  if (packs.length === 0) return EMPTY_FEATURE_COLLECTION;
+  const worldRing: Array<[number, number]> = [
+    [-180, -85.0511],
+    [180, -85.0511],
+    [180, 85.0511],
+    [-180, 85.0511],
+    [-180, -85.0511],
+  ];
+  // Otwory w kierunku zgodnym z ruchem wskazówek zegara (RFC 7946)
+  const holes: Array<Array<[number, number]>> = packs.map((pack) => {
+    const [w, s, e, n] = pack.manifest.bbox;
+    return [
+      [w, s],
+      [w, n],
+      [e, n],
+      [e, s],
+      [w, s],
+    ];
+  });
+  return {
+    type: 'FeatureCollection',
+    features: [
+      {
+        type: 'Feature',
+        properties: {},
+        geometry: { type: 'Polygon', coordinates: [worldRing, ...holes] },
+      },
+    ],
+  };
+}
+
+function packsToOutlines(packs: OfflinePackMeta[]): GeoJSON.FeatureCollection {
+  return {
+    type: 'FeatureCollection',
+    features: packs.map((pack) => {
+      const [w, s, e, n] = pack.manifest.bbox;
+      return {
+        type: 'Feature',
+        properties: { name: pack.manifest.name },
+        geometry: {
+          type: 'Polygon',
+          coordinates: [
+            [
+              [w, s],
+              [e, s],
+              [e, n],
+              [w, n],
+              [w, s],
+            ],
+          ],
+        },
+      };
+    }),
+  };
+}
+
 
 const BBOX_IDS = {
   source: 'euromap-bbox-source',
@@ -465,6 +531,7 @@ export function MapView({
   serverStatus,
   activeOfflinePacks,
   offlineFocusRequest,
+  restrictOfflineBounds = false,
   layers,
   isPlanningMode,
   waypoints,
@@ -799,6 +866,55 @@ export function MapView({
         },
         beforeId
       );
+    }
+  }, []);
+
+    const ensureOfflineMaskLayers = useCallback((map: maplibregl.Map) => {
+    const isOffline = sourceModeRef.current === 'offline' && activeOfflinePacksRef.current.length > 0;
+    const maskData = isOffline
+      ? packsToInverseMask(activeOfflinePacksRef.current)
+      : EMPTY_FEATURE_COLLECTION;
+    const outlineData = isOffline
+      ? packsToOutlines(activeOfflinePacksRef.current)
+      : EMPTY_FEATURE_COLLECTION;
+
+    if (!map.getSource(OFFLINE_MASK_IDS.maskSource)) {
+      map.addSource(OFFLINE_MASK_IDS.maskSource, { type: 'geojson', data: maskData });
+    } else {
+      (map.getSource(OFFLINE_MASK_IDS.maskSource) as maplibregl.GeoJSONSource).setData(maskData);
+    }
+
+    if (!map.getLayer(OFFLINE_MASK_IDS.maskFillLayer)) {
+      map.addLayer({
+        id: OFFLINE_MASK_IDS.maskFillLayer,
+        type: 'fill',
+        source: OFFLINE_MASK_IDS.maskSource,
+        paint: {
+          'fill-color': '#f4f4f1',
+          'fill-opacity': 1,
+        },
+      });
+    }
+
+    if (!map.getSource(OFFLINE_MASK_IDS.outlineSource)) {
+      map.addSource(OFFLINE_MASK_IDS.outlineSource, { type: 'geojson', data: outlineData });
+    } else {
+      (map.getSource(OFFLINE_MASK_IDS.outlineSource) as maplibregl.GeoJSONSource).setData(
+        outlineData
+      );
+    }
+
+    if (!map.getLayer(OFFLINE_MASK_IDS.outlineLineLayer)) {
+      map.addLayer({
+        id: OFFLINE_MASK_IDS.outlineLineLayer,
+        type: 'line',
+        source: OFFLINE_MASK_IDS.outlineSource,
+        paint: {
+          'line-color': '#cbd5e1',
+          'line-width': 1.5,
+          'line-dasharray': [4, 2],
+        },
+      });
     }
   }, []);
 
@@ -1613,10 +1729,17 @@ export function MapView({
       }
 
       // 9. Warstwa wyznaczonej trasy i zaznaczenia bbox ZAWSZE na samym wierzchu
+      ensureOfflineMaskLayers(map);
       ensureRouteLayers(map);
       ensureBboxLayers(map);
     },
-    [ensureRouteLayers, ensureBboxLayers, ensureTopoAidLayers, ensureTopoPoiLayers]
+    [
+      ensureOfflineMaskLayers,
+      ensureRouteLayers,
+      ensureBboxLayers,
+      ensureTopoAidLayers,
+      ensureTopoPoiLayers,
+    ]
   );
 
   const flushPendingOfflineFitBounds = useCallback((map: maplibregl.Map) => {
@@ -2435,6 +2558,29 @@ export function MapView({
       .setLngLat([selectedPlace.lng, selectedPlace.lat])
       .addTo(map);
   }, [selectedPlace]);
+
+  // Blokada przesuwania mapy daleko poza aktywne paczki (tylko bez sieci lub w ręcznym trybie Offline)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (sourceMode === 'offline' && activeOfflinePacks.length > 0 && restrictOfflineBounds) {
+      const combined = getCombinedBbox(activeOfflinePacks);
+      if (combined) {
+        const [w, s, e, n] = combined;
+        const padLng = Math.max(0.03, (e - w) * 0.15);
+        const padLat = Math.max(0.02, (n - s) * 0.15);
+        map.setMaxBounds([
+          [Math.max(-180, w - padLng), Math.max(-85, s - padLat)],
+          [Math.min(180, e + padLng), Math.min(85, n + padLat)],
+        ]);
+        return;
+      }
+    }
+
+    map.setMaxBounds(null);
+  }, [sourceMode, activeOfflinePacks, restrictOfflineBounds]);
+
 
   // Dopasowanie widoku do trasy
   useEffect(() => {

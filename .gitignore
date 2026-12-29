@@ -30,3 +30,5 @@ server/tools/*.exe
 
 
 *.tsbuildinfo
+
+EuroMap_Portable/

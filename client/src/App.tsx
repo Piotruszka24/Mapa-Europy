@@ -484,6 +484,8 @@ export default function App() {
 
     calculateRoute(waypoints, profile, controller.signal, {
       useLocalServer: Boolean(serverStatus),
+      activeOfflinePacks,
+      preferOffline: !isOnline || sourceSelectionMode === 'offline',
     })
       .then((result) => {
         setRoute(result);
@@ -501,7 +503,7 @@ export default function App() {
     return () => {
       controller.abort();
     };
-   }, [waypoints, profile, serverStatus]);
+     }, [waypoints, profile, serverStatus, activeOfflinePacks, isOnline, sourceSelectionMode]);
 
   const enrichWaypointName = useCallback((id: string, lng: number, lat: number) => {
     void reverseGeocode(lng, lat).then(({ name, subtitle }) => {
@@ -709,6 +711,7 @@ export default function App() {
         serverStatus={serverStatus}
         activeOfflinePacks={activeOfflinePacks}
         offlineFocusRequest={offlineFocusRequest}
+        restrictOfflineBounds={!isOnline || sourceSelectionMode === 'offline'}
         layers={layers}
         isPlanningMode={isPlanningMode}
         waypoints={waypoints}

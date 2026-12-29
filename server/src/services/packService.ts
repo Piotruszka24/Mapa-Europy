@@ -8,6 +8,11 @@ import { promisify } from 'node:util';
 import type { Archiver } from 'archiver';
 import type { LocalDemService } from './demService.js';
 import { HgtService } from './hgtService.js';
+import {
+  buildOfflineRoutingGraph,
+  OFFLINE_ROUTING_GRAPH_PATH,
+} from './routingGraphService.js';
+
 
 const execFileAsync = promisify(execFile);
 const require = createRequire(import.meta.url);
@@ -52,6 +57,7 @@ export interface ExportPackInput {
   maxZoom?: number;
   includeDem?: boolean;
   includeHillshade?: boolean;
+  includeRouting?: boolean;
 }
 
 export interface TileLayerSummary {
@@ -392,6 +398,8 @@ export class PackService {
 
     const includeDem = input.includeDem !== false;
     const includeHillshade = input.includeHillshade !== false;
+    const includeRouting = input.includeRouting !== false;
+
 
     const demMax = Math.min(maxZoom, hgtInfo.demMaxZoom);
     const hsMax = Math.min(maxZoom, hgtInfo.hillshadeMaxZoom);
@@ -518,6 +526,17 @@ export class PackService {
               };
             }
           }
+        }
+      }
+
+            // 4b. Graf routingu offline (drogi i ścieżki)
+      if (includeRouting) {
+        const routingResult = await buildOfflineRoutingGraph(bbox, this.dataDir, this.demService);
+        if (routingResult.warning) {
+          warnings.push(routingResult.warning);
+        }
+        if (routingResult.graphJson) {
+          archive.append(routingResult.graphJson, { name: OFFLINE_ROUTING_GRAPH_PATH });
         }
       }
 

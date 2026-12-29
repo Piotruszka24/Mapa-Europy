@@ -46,7 +46,8 @@ function chooseNiceStep(span: number, targetTicks: number): number {
   const magnitude = 10 ** Math.floor(Math.log10(rawStep));
   const normalized = rawStep / magnitude;
   if (normalized <= 1.2) return magnitude;
-  if (normalized <= 2.5) return 2 * magnitude;
+  if (normalized <= 2.2) return 2 * magnitude;
+  if (normalized <= 3.0) return 2.5 * magnitude;
   if (normalized <= 5.5) return 5 * magnitude;
   return 10 * magnitude;
 }
@@ -126,20 +127,58 @@ export function ElevationChart({
   const { points, totalDistanceM } = analysis;
   const solidColor = analysis.profile === 'car' ? '#2563eb' : '#9333ea';
 
-  // Zakres osi Y z lekkim marginesem górnym i dolnym
+  const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+  const plotH = Math.max(10, viewportSize.height - PAD_TOP - PAD_BOTTOM);
+  const basePlotW = Math.max(10, viewportSize.width - PAD_LEFT - PAD_RIGHT);
+
+  const { plotW, isClamped } = useMemo(() => {
+    if (scaleMode === 'fit' || totalDistanceM <= 0) {
+      return { plotW: basePlotW, isClamped: false };
+    }
+    const pxPerKm = Number(scaleMode);
+    const desiredW = Math.round((totalDistanceM / 1000) * pxPerKm);
+    const maxCssPlotW = Math.max(
+      basePlotW,
+      Math.floor(MAX_CANVAS_PHYSICAL_WIDTH / dpr) - PAD_RIGHT
+    );
+    return {
+      plotW: Math.max(basePlotW, Math.min(desiredW, maxCssPlotW)),
+      isClamped: desiredW > maxCssPlotW,
+    };
+  }, [scaleMode, totalDistanceM, basePlotW, dpr]);
+
+  const isScrollable = scaleMode !== 'fit' && plotW > basePlotW;
+
+  // Zakres osi Y: pełny dla "Dopasuj", dynamiczny (dla widocznego okna) w trybach 200/km i 500/km
   const yBounds = useMemo(() => {
     if (points.length < 2) return { minY: 0, maxY: 100, step: 25 };
-    let minE = points[0].smoothedEle;
-    let maxE = points[0].smoothedEle;
-    for (let i = 1; i < points.length; i++) {
+
+    let startIdx = 0;
+    let endIdx = points.length - 1;
+
+    if (isScrollable && totalDistanceM > 0) {
+      const clampedScroll = Math.max(0, Math.min(plotW - basePlotW, scrollLeft));
+      const startDist = (clampedScroll / plotW) * totalDistanceM;
+      const endDist = ((clampedScroll + basePlotW) / plotW) * totalDistanceM;
+      startIdx = Math.max(0, findClosestPointIndexByDistance(points, startDist) - 1);
+      endIdx = Math.min(points.length - 1, findClosestPointIndexByDistance(points, endDist) + 1);
+      if (startIdx >= endIdx) {
+        startIdx = Math.max(0, endIdx - 1);
+        endIdx = Math.min(points.length - 1, startIdx + 1);
+      }
+    }
+
+    let minE = points[startIdx].smoothedEle;
+    let maxE = points[startIdx].smoothedEle;
+    for (let i = startIdx + 1; i <= endIdx; i++) {
       const e = points[i].smoothedEle;
       if (e < minE) minE = e;
       if (e > maxE) maxE = e;
     }
 
-    const rawSpan = Math.max(25, maxE - minE);
-    const pad = rawSpan * 0.1;
-    const step = chooseNiceStep(rawSpan, 4);
+    const rawSpan = Math.max(30, maxE - minE);
+    const pad = rawSpan * 0.08;
+    const step = chooseNiceStep(rawSpan, 5);
     const minY = Math.floor((minE - pad) / step) * step;
     const maxY = Math.ceil((maxE + pad) / step) * step;
 
@@ -148,7 +187,9 @@ export function ElevationChart({
       maxY: Math.max(minY + step, maxY),
       step,
     };
-  }, [points]);
+  }, [points, isScrollable, scrollLeft, plotW, basePlotW, totalDistanceM]);
+
+  const ySpan = yBounds.maxY - yBounds.minY;
 
   // Obserwacja rozmiaru widocznego obszaru wykresu
   useEffect(() => {
@@ -179,27 +220,6 @@ export function ElevationChart({
     }
     setScrollLeft(0);
   }, [scaleMode, totalDistanceM]);
-
-  const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-  const plotH = Math.max(10, viewportSize.height - PAD_TOP - PAD_BOTTOM);
-  const ySpan = yBounds.maxY - yBounds.minY;
-  const basePlotW = Math.max(10, viewportSize.width - PAD_LEFT - PAD_RIGHT);
-
-    const { plotW, isClamped } = useMemo(() => {
-    if (scaleMode === 'fit' || totalDistanceM <= 0) {
-      return { plotW: basePlotW, isClamped: false };
-    }
-    const pxPerKm = Number(scaleMode);
-    const desiredW = Math.round((totalDistanceM / 1000) * pxPerKm);
-    const maxCssPlotW = Math.max(
-      basePlotW,
-      Math.floor(MAX_CANVAS_PHYSICAL_WIDTH / dpr) - PAD_RIGHT
-    );
-    return {
-      plotW: Math.max(basePlotW, Math.min(desiredW, maxCssPlotW)),
-      isClamped: desiredW > maxCssPlotW,
-    };
-  }, [scaleMode, totalDistanceM, basePlotW, dpr]);
 
   const canvasCssW = plotW + PAD_RIGHT;
   const canvasCssH = viewportSize.height;
@@ -232,7 +252,7 @@ export function ElevationChart({
       ctx.fillStyle = labelColor;
       ctx.fillText(`${Math.round(ele)} m`, PAD_LEFT - 6, y);
     }
-  }, [collapsed, canvasCssH, dpr, isDark, plotH, yBounds, ySpan]);
+  }, [collapsed, canvasCssH, dpr, isDark, plotH, yBounds.minY, yBounds.maxY, yBounds.step, ySpan]);
 
   // Rysowanie przewijanego profilu na Canvasie HiDPI
   useEffect(() => {
@@ -364,7 +384,9 @@ export function ElevationChart({
     plotW,
     plotH,
     dpr,
-    yBounds,
+    yBounds.minY,
+    yBounds.maxY,
+    yBounds.step,
     ySpan,
     collapsed,
     isDark,
@@ -403,8 +425,6 @@ export function ElevationChart({
     const ratio = Math.max(0, Math.min(1, relX / Math.max(1, plotW)));
     return findClosestPointIndexByDistance(points, ratio * totalDistanceM);
   };
-
-  const isScrollable = scaleMode !== 'fit' && plotW > basePlotW;
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     dragStartXRef.current = e.clientX;
@@ -567,8 +587,8 @@ export function ElevationChart({
         </button>
 
         <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-          {/* Przełącznik skali: Dopasuj / 1:2 / 1:1 */}
-                    <div
+          {/* Przełącznik skali: Dopasuj / 200/km / 500/km */}
+          <div
             className="flex items-center gap-0.5 bg-slate-100 dark:bg-slate-950/90 p-0.5 rounded-lg border border-slate-200 dark:border-slate-800"
             title={
               isClamped

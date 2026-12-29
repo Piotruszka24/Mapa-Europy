@@ -18,6 +18,10 @@ export async function reverseGeocode(
 ): Promise<{ name: string; subtitle: string }> {
   const fallbackName = `${lat.toFixed(4)}°N, ${lng.toFixed(4)}°E`;
 
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { name: fallbackName, subtitle: 'Brak sieci' };
+  }
+
   try {
     const url = `https://photon.komoot.io/reverse?lon=${lng.toFixed(6)}&lat=${lat.toFixed(6)}&limit=1`;
     const res = await fetch(url);

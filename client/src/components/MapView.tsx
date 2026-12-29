@@ -1329,7 +1329,7 @@ export function MapView({
       }
 
       // 3. Delikatne warstwice wektorowe (maplibre-contour używa fetch() w Workerze, więc pomijamy dla offlinepack://)
-      if (!isOffline) {
+      if (hasDemSource) {
         if (!map.getSource(OVERLAY_IDS.contourSource)) {
           const contourUrl = getContourProtocolUrl(demConfig.tileUrl, demConfig.maxzoom);
           map.addSource(OVERLAY_IDS.contourSource, {

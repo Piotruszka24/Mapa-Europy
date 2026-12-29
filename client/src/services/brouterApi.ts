@@ -26,6 +26,22 @@ interface BRouterGeoJSON {
   }>;
 }
 
+interface ValhallaResponse {
+  trip?: {
+    summary?: {
+      length?: number; // km
+      time?: number; // sec
+    };
+    legs?: Array<{
+      shape?: string;
+    }>;
+  };
+}
+
+export interface CalculateRouteOptions {
+  useLocalServer?: boolean;
+}
+
 const SURFACE_LABELS: Record<string, string> = {
   asphalt: 'Asfalt',
   paved: 'Utwardzona',
@@ -68,6 +84,13 @@ const HIGHWAY_LABELS: Record<string, string> = {
   unknown: 'Inna droga',
 };
 
+function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === 'AbortError') ||
+    (err instanceof Error && err.name === 'AbortError')
+  );
+}
+
 function haversineMeters(lng1: number, lat1: number, lng2: number, lat2: number): number {
   const R = 6371000;
   const toRad = (deg: number) => (deg * Math.PI) / 180;
@@ -77,6 +100,38 @@ function haversineMeters(lng1: number, lat1: number, lng2: number, lat2: number)
     Math.sin(dLat / 2) ** 2 +
     Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
   return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function decodePolyline6(encoded: string): Array<[number, number]> {
+  const coords: Array<[number, number]> = [];
+  let index = 0;
+  let lat = 0;
+  let lng = 0;
+
+  while (index < encoded.length) {
+    let shift = 0;
+    let result = 0;
+    let byte: number;
+    do {
+      byte = encoded.charCodeAt(index++) - 63;
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while (byte >= 0x20);
+    lat += result & 1 ? ~(result >> 1) : result >> 1;
+
+    shift = 0;
+    result = 0;
+    do {
+      byte = encoded.charCodeAt(index++) - 63;
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while (byte >= 0x20);
+    lng += result & 1 ? ~(result >> 1) : result >> 1;
+
+    coords.push([lng / 1e6, lat / 1e6]);
+  }
+
+  return coords;
 }
 
 function parseWayTags(raw: string): Record<string, string> {
@@ -155,7 +210,11 @@ function buildBreakdown(
     .sort((a, b) => b.distanceM - a.distanceM);
 }
 
-function parseBRouterResponse(data: BRouterGeoJSON, profile: RoutingProfile): RouteData {
+function parseBRouterResponse(
+  data: BRouterGeoJSON,
+  profile: RoutingProfile,
+  routingEngine: string
+): RouteData {
   const feature = data.features?.[0];
   if (!feature || !feature.geometry?.coordinates?.length) {
     throw new Error('Silnik routingu zwrócił pustą geometrię trasy.');
@@ -270,6 +329,8 @@ function parseBRouterResponse(data: BRouterGeoJSON, profile: RoutingProfile): Ro
 
   return {
     profile,
+    routingEngine,
+    isFallback: false,
     points,
     segments,
     geojson: {
@@ -277,6 +338,8 @@ function parseBRouterResponse(data: BRouterGeoJSON, profile: RoutingProfile): Ro
       properties: {
         profile,
         distanceM,
+        'total-time': brouterTimeSec,
+        'routing-engine': routingEngine,
       },
       geometry: {
         type: 'LineString',
@@ -304,34 +367,255 @@ function parseBRouterResponse(data: BRouterGeoJSON, profile: RoutingProfile): Ro
   };
 }
 
-export async function calculateRoute(
+export function buildStraightLineRoute(waypoints: Waypoint[], profile: RoutingProfile): RouteData {
+  const points: RoutePoint3D[] = [];
+  let totalDist = 0;
+
+  for (let i = 0; i < waypoints.length; i++) {
+    const wp = waypoints[i];
+    if (i === 0) {
+      points.push({
+        lng: wp.lng,
+        lat: wp.lat,
+        ele: 0,
+        distanceM: 0,
+        segmentIndex: 0,
+        surface: 'unknown',
+        surfaceLabel: 'Linia prosta',
+        highway: 'unknown',
+        highwayLabel: 'Bez szlaku',
+        sacScale: null,
+      });
+      continue;
+    }
+
+    const prev = waypoints[i - 1];
+    const segDist = haversineMeters(prev.lng, prev.lat, wp.lng, wp.lat);
+    const steps = Math.max(1, Math.min(200, Math.ceil(segDist / 80)));
+
+    for (let s = 1; s <= steps; s++) {
+      const t = s / steps;
+      const lng = prev.lng + (wp.lng - prev.lng) * t;
+      const lat = prev.lat + (wp.lat - prev.lat) * t;
+      const dist = totalDist + segDist * t;
+      points.push({
+        lng,
+        lat,
+        ele: 0,
+        distanceM: dist,
+        segmentIndex: 0,
+        surface: 'unknown',
+        surfaceLabel: 'Linia prosta',
+        highway: 'unknown',
+        highwayLabel: 'Bez szlaku',
+        sacScale: null,
+      });
+    }
+
+    totalDist += segDist;
+  }
+
+  const speedKmh = profile === 'car' ? 50 : 4.5;
+  const durationSec = Math.round(((totalDist / 1000) / speedKmh) * 3600);
+
+  return {
+    profile,
+    isFallback: true,
+    routingEngine: 'straight-line',
+    points,
+    segments: [],
+    geojson: {
+      type: 'Feature',
+      properties: {
+        profile,
+        distanceM: Math.round(totalDist),
+        'total-time': durationSec,
+        'routing-engine': 'straight-line',
+      },
+      geometry: {
+        type: 'LineString',
+        coordinates: points.map((p) => [p.lng, p.lat, p.ele]),
+      },
+    },
+    summary: {
+      distanceM: Math.round(totalDist),
+      ascendM: 0,
+      descendM: 0,
+      brouterTimeSec: durationSec,
+      minEleM: 0,
+      maxEleM: 0,
+    },
+    surfaceBreakdown: [],
+    wayTypeBreakdown: [],
+  };
+}
+
+async function fetchLocalServerRoute(
   waypoints: Waypoint[],
   profile: RoutingProfile,
   signal?: AbortSignal
+): Promise<RouteData> {
+  const lonlats = waypoints.map((wp) => `${wp.lng.toFixed(6)},${wp.lat.toFixed(6)}`).join('|');
+  const params = new URLSearchParams({ lonlats, profile });
+  const serverBase = getServerBaseUrl();
+
+  const res = await fetch(`${serverBase}/api/route?${params.toString()}`, { signal });
+  if (!res.ok) {
+    throw new Error(`Serwer PC zwrócił HTTP ${res.status}`);
+  }
+  const json = (await res.json()) as BRouterGeoJSON;
+  return parseBRouterResponse(json, profile, 'local-pc');
+}
+
+async function fetchPublicBRouterRoute(
+  waypoints: Waypoint[],
+  profile: RoutingProfile,
+  signal?: AbortSignal
+): Promise<RouteData> {
+  const lonlats = waypoints.map((wp) => `${wp.lng.toFixed(6)},${wp.lat.toFixed(6)}`).join('|');
+  const brouterProfile = profile === 'car' ? 'car-fast' : 'trekking';
+  const params = new URLSearchParams({
+    lonlats,
+    profile: brouterProfile,
+    alternativeidx: '0',
+    format: 'geojson',
+  });
+
+  const res = await fetch(`https://brouter.de/brouter?${params.toString()}`, { signal });
+  if (!res.ok) {
+    throw new Error(`BRouter publiczny zwrócił HTTP ${res.status}`);
+  }
+  const json = (await res.json()) as BRouterGeoJSON;
+  return parseBRouterResponse(json, profile, 'brouter-public');
+}
+
+async function fetchPublicValhallaRoute(
+  waypoints: Waypoint[],
+  profile: RoutingProfile,
+  signal?: AbortSignal
+): Promise<RouteData> {
+  const body = {
+    locations: waypoints.map((wp) => ({ lon: wp.lng, lat: wp.lat })),
+    costing: profile === 'car' ? 'auto' : 'pedestrian',
+    units: 'kilometers',
+  };
+
+  const res = await fetch('https://valhalla1.openstreetmap.de/route', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!res.ok) {
+    throw new Error(`Valhalla publiczna zwróciła HTTP ${res.status}`);
+  }
+
+  const data = (await res.json()) as ValhallaResponse;
+  const legs = data.trip?.legs ?? [];
+  const rawCoords: Array<[number, number]> = [];
+
+  for (const leg of legs) {
+    if (!leg.shape) continue;
+    const decoded = decodePolyline6(leg.shape);
+    for (let i = 0; i < decoded.length; i++) {
+      if (rawCoords.length > 0 && i === 0) continue;
+      rawCoords.push(decoded[i]);
+    }
+  }
+
+  if (rawCoords.length < 2) {
+    throw new Error('Valhalla zwróciła pustą geometrię trasy.');
+  }
+
+  const points: RoutePoint3D[] = [];
+  let totalDist = 0;
+  for (let i = 0; i < rawCoords.length; i++) {
+    const [lng, lat] = rawCoords[i];
+    if (i > 0) {
+      totalDist += haversineMeters(rawCoords[i - 1][0], rawCoords[i - 1][1], lng, lat);
+    }
+    points.push({
+      lng,
+      lat,
+      ele: 0,
+      distanceM: totalDist,
+      segmentIndex: -1,
+      surface: 'unknown',
+      surfaceLabel: SURFACE_LABELS.unknown,
+      highway: 'unknown',
+      highwayLabel: HIGHWAY_LABELS.unknown,
+      sacScale: null,
+    });
+  }
+
+  const distanceM = Math.round((data.trip?.summary?.length ?? totalDist / 1000) * 1000);
+  const durationSec = Math.round(data.trip?.summary?.time ?? 0);
+
+  return {
+    profile,
+    isFallback: false,
+    routingEngine: 'valhalla-public',
+    points,
+    segments: [],
+    geojson: {
+      type: 'Feature',
+      properties: {
+        profile,
+        distanceM,
+        'total-time': durationSec,
+        'routing-engine': 'valhalla-public',
+      },
+      geometry: {
+        type: 'LineString',
+        coordinates: points.map((p) => [p.lng, p.lat, p.ele]),
+      },
+    },
+    summary: {
+      distanceM,
+      ascendM: 0,
+      descendM: 0,
+      brouterTimeSec: durationSec,
+      minEleM: 0,
+      maxEleM: 0,
+    },
+    surfaceBreakdown: [],
+    wayTypeBreakdown: [],
+  };
+}
+
+export async function calculateRoute(
+  waypoints: Waypoint[],
+  profile: RoutingProfile,
+  signal?: AbortSignal,
+  options?: CalculateRouteOptions
 ): Promise<RouteData> {
   if (waypoints.length < 2) {
     throw new Error('Dodaj co najmniej 2 punkty, aby wyznaczyć trasę.');
   }
 
-  const lonlats = waypoints
-    .map((wp) => `${wp.lng.toFixed(6)},${wp.lat.toFixed(6)}`)
-    .join('|');
-
-  const params = new URLSearchParams({
-    lonlats,
-    profile,
-  });
-
-  const serverBase = getServerBaseUrl();
-  const res = await fetch(`${serverBase}/api/route?${params.toString()}`, { signal });
-
-  if (!res.ok) {
-    const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
-    throw new Error(
-      errBody?.error ?? `Nie udało się wyznaczyć trasy (błąd serwera HTTP ${res.status}).`
-    );
+  if (options?.useLocalServer) {
+    try {
+      return await fetchLocalServerRoute(waypoints, profile, signal);
+    } catch (err) {
+      if (isAbortError(err)) throw err;
+    }
   }
 
-  const json = (await res.json()) as BRouterGeoJSON;
-  return parseBRouterResponse(json, profile);
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return buildStraightLineRoute(waypoints, profile);
+  }
+
+  try {
+    return await fetchPublicBRouterRoute(waypoints, profile, signal);
+  } catch (err) {
+    if (isAbortError(err)) throw err;
+  }
+
+  try {
+    return await fetchPublicValhallaRoute(waypoints, profile, signal);
+  } catch (err) {
+    if (isAbortError(err)) throw err;
+  }
+
+  return buildStraightLineRoute(waypoints, profile);
 }

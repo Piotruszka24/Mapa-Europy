@@ -295,6 +295,17 @@ export function RoutePanel({
         </div>
       )}
 
+      {route?.isFallback && (
+        <div className="flex items-start gap-2 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-[11px] text-amber-800 dark:text-amber-200 leading-snug">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+          <span>
+            Brak sieci lub niedostępny serwer tras — wyznaczono linię prostą (bez uwzględnienia
+            szlaków).
+          </span>
+        </div>
+      )}
+
+
       {routingError && (
         <div className="flex items-start gap-2 p-3 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-200">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />

@@ -482,7 +482,9 @@ export default function App() {
     setIsRouting(true);
     setRoutingError(null);
 
-    calculateRoute(waypoints, profile, controller.signal)
+    calculateRoute(waypoints, profile, controller.signal, {
+      useLocalServer: Boolean(serverStatus),
+    })
       .then((result) => {
         setRoute(result);
       })
@@ -499,7 +501,7 @@ export default function App() {
     return () => {
       controller.abort();
     };
-  }, [waypoints, profile]);
+   }, [waypoints, profile, serverStatus]);
 
   const enrichWaypointName = useCallback((id: string, lng: number, lat: number) => {
     void reverseGeocode(lng, lat).then(({ name, subtitle }) => {

@@ -59,4 +59,7 @@ export interface RouteData {
   };
   surfaceBreakdown: BreakdownItem[];
   wayTypeBreakdown: BreakdownItem[];
+  isFallback?: boolean;
+  routingEngine?: string;
+
 }

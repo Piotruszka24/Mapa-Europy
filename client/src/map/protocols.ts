@@ -1,8 +1,10 @@
 import maplibregl from 'maplibre-gl';
 import { Protocol, PMTiles } from 'pmtiles';
 import mlcontour from 'maplibre-contour';
+import { fetchOfflineResourceBuffer, OFFLINE_PROTOCOL } from './offlineProtocol';
 
 let initialized = false;
+let offlineFetchPatched = false;
 let sharedProtocol: Protocol | null = null;
 const contourSourcesCache = new Map<string, InstanceType<typeof mlcontour.DemSource>>();
 
@@ -18,7 +20,7 @@ export function initMapProtocols(): void {
 }
 
 /**
- * Pozwala zarejestrować pre-otwarty obiekt PMTiles (np. z lokalnego pliku OPFS w Etapie 7).
+ * Pozwala zarejestrować pre-otwarty obiekt PMTiles.
  */
 export function registerPMTilesArchive(archive: PMTiles): void {
   if (!sharedProtocol) {
@@ -28,10 +30,45 @@ export function registerPMTilesArchive(archive: PMTiles): void {
 }
 
 /**
+ * Przechwytuje wywołania window.fetch() wyłącznie dla schematu offlinepack://,
+ * dzięki czemu maplibre-contour (z worker: false) może czytać kafelki DEM z IndexedDB.
+ */
+function ensureOfflineFetchInterceptor(): void {
+  if (offlineFetchPatched || typeof window === 'undefined') return;
+  offlineFetchPatched = true;
+
+  const originalFetch = window.fetch.bind(window);
+  const prefix = `${OFFLINE_PROTOCOL}://`;
+
+  window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url =
+      typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+
+    if (url.startsWith(prefix)) {
+      const buffer = await fetchOfflineResourceBuffer(url, init?.signal ?? undefined);
+      if (!buffer) {
+        return new Response(null, { status: 404, statusText: 'Not Found' });
+      }
+      return new Response(buffer, {
+        status: 200,
+        headers: { 'Content-Type': 'image/png' },
+      });
+    }
+
+    return originalFetch(input, init);
+  };
+}
+
+/**
  * Tworzy i rejestruje źródło wektorowych warstwic (maplibre-contour) dla wskazanego adresu DEM.
- * Cache'owane po URL, dzięki czemu nie dubluje Web Workerów przy przełączaniu stylów.
+ * Dla offlinepack:// działa w wątku głównym (worker: false) przez lokalny interceptor fetch().
  */
 export function getContourProtocolUrl(demTileUrl: string, maxzoom = 12): string {
+  const isOffline = demTileUrl.startsWith(`${OFFLINE_PROTOCOL}://`);
+  if (isOffline) {
+    ensureOfflineFetchInterceptor();
+  }
+
   const cacheKey = `${demTileUrl}|${maxzoom}`;
   let demSource = contourSourcesCache.get(cacheKey);
 
@@ -40,7 +77,7 @@ export function getContourProtocolUrl(demTileUrl: string, maxzoom = 12): string 
       url: demTileUrl,
       encoding: 'terrarium',
       maxzoom,
-      worker: true,
+      worker: !isOffline,
       cacheSize: 100,
       timeoutMs: 12_000,
     });

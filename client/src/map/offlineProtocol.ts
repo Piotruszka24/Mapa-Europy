@@ -527,3 +527,33 @@ export function registerOfflinePMTiles(packId: string, entryPath = 'basemap.pmti
   }
   return getOfflinePMTilesUrl(packId);
 }
+
+/**
+ * Odczytuje surowe bajty zasobu offlinepack:// (np. dla maplibre-contour z worker: false).
+ * Zwraca null, jeśli plik nie istnieje w aktywnych paczkach.
+ */
+export async function fetchOfflineResourceBuffer(
+  url: string,
+  signal?: AbortSignal
+): Promise<ArrayBuffer | null> {
+  const parsed = parseOfflineUrl(url);
+  if (!parsed) return null;
+
+  const { packId, entryPath } = parsed;
+  const effectiveSignal = signal ?? new AbortController().signal;
+
+  if (packId === OFFLINE_MERGED_PACK_ID) {
+    try {
+      return await readMergedBinary(entryPath, effectiveSignal);
+    } catch (err) {
+      if (isAbortError(err)) throw err;
+      return null;
+    }
+  }
+
+  const blob = await getOfflinePackBlob(packId, entryPath);
+  if (effectiveSignal.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+  return blob ? await blob.arrayBuffer() : null;
+}

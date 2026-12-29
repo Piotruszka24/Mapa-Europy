@@ -13,6 +13,8 @@ import {
 import { SLOPE_BUCKET_DEFS } from '../services/routeAnalysis';
 import type { AnalyzedRoutePoint, RouteAnalysis, RouteColorMode } from '../types/analysis';
 
+type ScaleMode = 'fit' | '1:2' | '1:1';
+
 interface ElevationChartProps {
   analysis: RouteAnalysis;
   colorMode: RouteColorMode;
@@ -24,10 +26,11 @@ interface ElevationChartProps {
   isDark?: boolean;
 }
 
-const PAD_LEFT = 46;
-const PAD_RIGHT = 14;
+const PAD_LEFT = 48;
+const PAD_RIGHT = 16;
 const PAD_TOP = 14;
 const PAD_BOTTOM = 22;
+const MAX_CANVAS_PHYSICAL_WIDTH = 14_000;
 
 function hexToRgba(hex: string, alpha: number): string {
   const clean = hex.replace('#', '');
@@ -109,9 +112,14 @@ export function ElevationChart({
 }: ElevationChartProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [showLegend, setShowLegend] = useState(false);
-  const [size, setSize] = useState({ width: 640, height: 152 });
+  const [scaleMode, setScaleMode] = useState<ScaleMode>('fit');
+  const [viewportSize, setViewportSize] = useState({ width: 640, height: 152 });
+  const [scrollLeft, setScrollLeft] = useState(0);
 
-  const chartHostRef = useRef<HTMLDivElement | null>(null);
+  const outerHostRef = useRef<HTMLDivElement | null>(null);
+  const scrollHostRef = useRef<HTMLDivElement | null>(null);
+  const plotHostRef = useRef<HTMLDivElement | null>(null);
+  const yAxisCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const dragStartXRef = useRef<number | null>(null);
 
@@ -142,16 +150,16 @@ export function ElevationChart({
     };
   }, [points]);
 
-  // Obserwacja szerokości kontenera wykresu
+  // Obserwacja rozmiaru widocznego obszaru wykresu
   useEffect(() => {
     if (collapsed) return;
-    const host = chartHostRef.current;
+    const host = outerHostRef.current;
     if (!host) return;
 
     const updateSize = () => {
       const rect = host.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
-        setSize({
+        setViewportSize({
           width: Math.round(rect.width),
           height: Math.round(rect.height),
         });
@@ -164,37 +172,57 @@ export function ElevationChart({
     return () => observer.disconnect();
   }, [collapsed]);
 
-  // Rysowanie bazowego profilu na Canvasie HiDPI
+  // Reset przewinięcia przy zmianie trybu skali lub trasy
+  useEffect(() => {
+    if (scrollHostRef.current) {
+      scrollHostRef.current.scrollLeft = 0;
+    }
+    setScrollLeft(0);
+  }, [scaleMode, totalDistanceM]);
+
+  const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+  const plotH = Math.max(10, viewportSize.height - PAD_TOP - PAD_BOTTOM);
+  const ySpan = yBounds.maxY - yBounds.minY;
+  const basePlotW = Math.max(10, viewportSize.width - PAD_LEFT - PAD_RIGHT);
+
+  const { plotW, isClamped } = useMemo(() => {
+    if (scaleMode === 'fit' || totalDistanceM <= 0 || ySpan <= 0) {
+      return { plotW: basePlotW, isClamped: false };
+    }
+    const pxPerMeterY = plotH / ySpan;
+    const factor = scaleMode === '1:1' ? 1 : 0.5;
+    const desiredW = Math.max(basePlotW, Math.round(totalDistanceM * pxPerMeterY * factor));
+    const maxCssPlotW = Math.max(
+      basePlotW,
+      Math.floor(MAX_CANVAS_PHYSICAL_WIDTH / dpr) - PAD_RIGHT
+    );
+    return {
+      plotW: Math.min(desiredW, maxCssPlotW),
+      isClamped: desiredW > maxCssPlotW,
+    };
+  }, [scaleMode, totalDistanceM, ySpan, plotH, basePlotW, dpr]);
+
+  const canvasCssW = plotW + PAD_RIGHT;
+  const canvasCssH = viewportSize.height;
+
+  // Rysowanie przypiętej osi Y po lewej stronie
   useEffect(() => {
     if (collapsed) return;
-    const canvas = canvasRef.current;
-    if (!canvas || points.length < 2 || totalDistanceM <= 0) return;
+    const canvas = yAxisCanvasRef.current;
+    if (!canvas) return;
 
-    const { width, height } = size;
-    const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.max(1, Math.round(width * dpr));
-    canvas.height = Math.max(1, Math.round(height * dpr));
-
+    canvas.width = Math.max(1, Math.round(PAD_LEFT * dpr));
+    canvas.height = Math.max(1, Math.round(canvasCssH * dpr));
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, width, height);
+    ctx.clearRect(0, 0, PAD_LEFT, canvasCssH);
 
-    const gridHColor = isDark ? 'rgba(148, 163, 184, 0.14)' : 'rgba(100, 116, 139, 0.2)';
-    const gridVColor = isDark ? 'rgba(148, 163, 184, 0.1)' : 'rgba(100, 116, 139, 0.14)';
-    const axisLineColor = isDark ? 'rgba(148, 163, 184, 0.35)' : 'rgba(100, 116, 139, 0.45)';
     const labelColor = isDark ? '#94a3b8' : '#64748b';
-
-    const plotW = Math.max(10, width - PAD_LEFT - PAD_RIGHT);
-    const plotH = Math.max(10, height - PAD_TOP - PAD_BOTTOM);
     const bottomY = PAD_TOP + plotH;
-    const ySpan = yBounds.maxY - yBounds.minY;
-
-    const toX = (distM: number) => PAD_LEFT + (distM / totalDistanceM) * plotW;
     const toY = (ele: number) => PAD_TOP + (1 - (ele - yBounds.minY) / ySpan) * plotH;
 
-    // 1. Siatka pozioma (wysokość n.p.m.)
     ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
@@ -202,20 +230,51 @@ export function ElevationChart({
     for (let ele = yBounds.minY; ele <= yBounds.maxY + 0.001; ele += yBounds.step) {
       const y = Math.round(toY(ele)) + 0.5;
       if (y < PAD_TOP - 2 || y > bottomY + 2) continue;
+      ctx.fillStyle = labelColor;
+      ctx.fillText(`${Math.round(ele)} m`, PAD_LEFT - 6, y);
+    }
+  }, [collapsed, canvasCssH, dpr, isDark, plotH, yBounds, ySpan]);
+
+  // Rysowanie przewijanego profilu na Canvasie HiDPI
+  useEffect(() => {
+    if (collapsed) return;
+    const canvas = canvasRef.current;
+    if (!canvas || points.length < 2 || totalDistanceM <= 0) return;
+
+    canvas.width = Math.max(1, Math.round(canvasCssW * dpr));
+    canvas.height = Math.max(1, Math.round(canvasCssH * dpr));
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, canvasCssW, canvasCssH);
+
+    const gridHColor = isDark ? 'rgba(148, 163, 184, 0.14)' : 'rgba(100, 116, 139, 0.2)';
+    const gridVColor = isDark ? 'rgba(148, 163, 184, 0.1)' : 'rgba(100, 116, 139, 0.14)';
+    const axisLineColor = isDark ? 'rgba(148, 163, 184, 0.35)' : 'rgba(100, 116, 139, 0.45)';
+    const labelColor = isDark ? '#94a3b8' : '#64748b';
+
+    const bottomY = PAD_TOP + plotH;
+    const toX = (distM: number) => (distM / totalDistanceM) * plotW;
+    const toY = (ele: number) => PAD_TOP + (1 - (ele - yBounds.minY) / ySpan) * plotH;
+
+    // 1. Siatka pozioma (wysokość n.p.m.)
+    for (let ele = yBounds.minY; ele <= yBounds.maxY + 0.001; ele += yBounds.step) {
+      const y = Math.round(toY(ele)) + 0.5;
+      if (y < PAD_TOP - 2 || y > bottomY + 2) continue;
 
       ctx.strokeStyle = gridHColor;
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(PAD_LEFT, y);
-      ctx.lineTo(PAD_LEFT + plotW, y);
+      ctx.moveTo(0, y);
+      ctx.lineTo(plotW, y);
       ctx.stroke();
-
-      ctx.fillStyle = labelColor;
-      ctx.fillText(`${Math.round(ele)} m`, PAD_LEFT - 6, y);
     }
 
     // 2. Siatka pionowa (dystans)
     const distStep = chooseNiceStep(totalDistanceM, Math.max(3, Math.floor(plotW / 95)));
+    ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
 
@@ -228,7 +287,7 @@ export function ElevationChart({
       ctx.lineTo(x, bottomY);
       ctx.stroke();
 
-      if (x >= PAD_LEFT && x <= PAD_LEFT + plotW - 14) {
+      if (x >= 10 && x <= plotW - 14) {
         ctx.fillStyle = labelColor;
         ctx.fillText(formatAxisDistance(d), x, bottomY + 6);
       }
@@ -292,10 +351,25 @@ export function ElevationChart({
     ctx.strokeStyle = axisLineColor;
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(PAD_LEFT, bottomY + 0.5);
-    ctx.lineTo(PAD_LEFT + plotW, bottomY + 0.5);
+    ctx.moveTo(0, bottomY + 0.5);
+    ctx.lineTo(plotW, bottomY + 0.5);
     ctx.stroke();
-  }, [analysis, points, totalDistanceM, colorMode, solidColor, size, yBounds, collapsed, isDark]);
+  }, [
+    analysis,
+    points,
+    totalDistanceM,
+    colorMode,
+    solidColor,
+    canvasCssW,
+    canvasCssH,
+    plotW,
+    plotH,
+    dpr,
+    yBounds,
+    ySpan,
+    collapsed,
+    isDark,
+  ]);
 
   if (points.length < 2 || totalDistanceM <= 0) return null;
 
@@ -304,42 +378,45 @@ export function ElevationChart({
       ? points[hoveredPointIndex]
       : null;
 
-  const plotW = Math.max(10, size.width - PAD_LEFT - PAD_RIGHT);
-  const plotH = Math.max(10, size.height - PAD_TOP - PAD_BOTTOM);
-  const ySpan = yBounds.maxY - yBounds.minY;
-
-  const activeX = activePoint ? PAD_LEFT + (activePoint.distanceM / totalDistanceM) * plotW : 0;
+  const activeX = activePoint ? (activePoint.distanceM / totalDistanceM) * plotW : 0;
   const activeY = activePoint
     ? PAD_TOP + (1 - (activePoint.smoothedEle - yBounds.minY) / ySpan) * plotH
     : 0;
+  const screenActiveX = PAD_LEFT + activeX - scrollLeft;
+  const isTooltipVisible =
+    Boolean(activePoint) && screenActiveX >= PAD_LEFT && screenActiveX <= viewportSize.width;
 
   const remainingTimeSec = activePoint
     ? Math.max(0, analysis.durationSec - activePoint.cumulativeTimeSec)
     : 0;
 
-  const tooltipWidth = Math.min(276, Math.max(200, size.width - 16));
+  const tooltipWidth = Math.min(276, Math.max(200, viewportSize.width - 16));
   const tooltipLeft = Math.max(
     8,
-    Math.min(size.width - tooltipWidth - 8, activeX - tooltipWidth / 2)
+    Math.min(viewportSize.width - tooltipWidth - 8, screenActiveX - tooltipWidth / 2)
   );
 
   const pickIndexFromClientX = (clientX: number): number => {
-    const host = chartHostRef.current;
+    const host = plotHostRef.current;
     if (!host) return 0;
     const rect = host.getBoundingClientRect();
-    const relX = clientX - rect.left - PAD_LEFT;
-    const ratio = Math.max(0, Math.min(1, relX / Math.max(1, rect.width - PAD_LEFT - PAD_RIGHT)));
+    const relX = clientX - rect.left;
+    const ratio = Math.max(0, Math.min(1, relX / Math.max(1, plotW)));
     return findClosestPointIndexByDistance(points, ratio * totalDistanceM);
   };
 
+  const isScrollable = scaleMode !== 'fit' && plotW > basePlotW;
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.currentTarget.setPointerCapture(e.pointerId);
     dragStartXRef.current = e.clientX;
-    const idx = pickIndexFromClientX(e.clientX);
-    onHoverPointChange(idx);
+    if (!isScrollable) {
+      e.currentTarget.setPointerCapture(e.pointerId);
+      onHoverPointChange(pickIndexFromClientX(e.clientX));
+    }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (isScrollable && e.pointerType !== 'mouse') return;
     const idx = pickIndexFromClientX(e.clientX);
     if (idx !== hoveredPointIndex) {
       onHoverPointChange(idx);
@@ -355,6 +432,7 @@ export function ElevationChart({
 
     if (startX !== null && Math.abs(e.clientX - startX) < 6) {
       const idx = pickIndexFromClientX(e.clientX);
+      onHoverPointChange(idx);
       onSelectPoint?.(points[idx]);
     }
   };
@@ -362,6 +440,13 @@ export function ElevationChart({
   const handlePointerLeave = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === 'mouse') {
       onHoverPointChange(null);
+    }
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!isScrollable || !scrollHostRef.current) return;
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      scrollHostRef.current.scrollLeft += e.deltaY;
     }
   };
 
@@ -374,7 +459,7 @@ export function ElevationChart({
   return (
     <div className="pointer-events-auto relative w-[min(740px,100%)] rounded-2xl bg-white/95 dark:bg-slate-900/90 backdrop-blur-md border border-slate-200 dark:border-slate-700/80 shadow-2xl text-slate-900 dark:text-slate-100 select-none">
       {/* Pływający szczegółowy tooltip nad wykresem */}
-      {!collapsed && activePoint && (
+      {!collapsed && activePoint && isTooltipVisible && (
         <div
           className="pointer-events-none absolute bottom-full mb-2 z-30 rounded-xl bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border border-slate-200 dark:border-slate-700/90 shadow-2xl p-2.5 text-xs"
           style={{
@@ -449,7 +534,7 @@ export function ElevationChart({
       )}
 
       {/* Pasek nagłówka dolnego panelu */}
-        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-2.5 sm:px-3 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-2.5 sm:px-3 py-2">
         <button
           type="button"
           onClick={() => setCollapsed((prev) => !prev)}
@@ -457,8 +542,8 @@ export function ElevationChart({
         >
           <Activity className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
           <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                        <span className="sm:hidden">Profil</span>
-            <span className="hidden sm:inline">Profil wysokości i nachylenia</span>
+            <span className="sm:hidden">Profil</span>
+            <span className="hidden sm:inline">Profil wysokości</span>
           </span>
 
           {collapsed && activePoint ? (
@@ -482,7 +567,38 @@ export function ElevationChart({
           )}
         </button>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+          {/* Przełącznik skali: Dopasuj / 1:2 / 1:1 */}
+          <div
+            className="flex items-center gap-0.5 bg-slate-100 dark:bg-slate-950/90 p-0.5 rounded-lg border border-slate-200 dark:border-slate-800"
+            title={
+              isClamped
+                ? 'Skala ograniczona maksymalną szerokością wykresu przeglądarki'
+                : 'Skala pozioma wykresu (1:1 = rzeczywista stromość)'
+            }
+          >
+            {(
+              [
+                { id: 'fit', label: 'Dopasuj' },
+                { id: '1:2', label: '1:2' },
+                { id: '1:1', label: '1:1' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setScaleMode(opt.id)}
+                className={`px-1.5 py-0.5 rounded-md text-[11px] font-medium transition ${
+                  scaleMode === opt.id
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
           {/* Przełącznik kolorowania Nachylenie % / Jednolity */}
           <div className="flex items-center gap-0.5 bg-slate-100 dark:bg-slate-950/90 p-0.5 rounded-lg border border-slate-200 dark:border-slate-800">
             <button
@@ -585,40 +701,68 @@ export function ElevationChart({
         </div>
       )}
 
-      {/* Obszar Canvas + warstwa interaktywnego celownika */}
+      {/* Obszar wykresu: przypięta oś Y + przewijany Canvas */}
       {!collapsed && (
         <div
-          ref={chartHostRef}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerLeave={handlePointerLeave}
-          onPointerCancel={() => onHoverPointChange(null)}
-          className="relative w-full h-36 sm:h-40 border-t border-slate-200 dark:border-slate-800/80 cursor-crosshair touch-none"
+          ref={outerHostRef}
+          className="relative flex w-full h-36 sm:h-40 border-t border-slate-200 dark:border-slate-800/80 overflow-hidden rounded-b-2xl"
         >
-          <canvas ref={canvasRef} className="block w-full h-full" />
+          {/* Przypięta oś Y */}
+          <div
+            className="shrink-0 h-full border-r border-slate-200/80 dark:border-slate-800/80 bg-white/95 dark:bg-slate-900/95 z-10"
+            style={{ width: `${PAD_LEFT}px` }}
+          >
+            <canvas ref={yAxisCanvasRef} className="block w-full h-full" />
+          </div>
 
-          {activePoint && (
-            <>
-              <div
-                className="pointer-events-none absolute w-px bg-slate-900/60 dark:bg-white/75"
-                style={{
-                  left: `${activeX}px`,
-                  top: `${PAD_TOP}px`,
-                  height: `${plotH}px`,
-                }}
-              />
-              <div
-                className="pointer-events-none absolute w-3.5 h-3.5 rounded-full border-2 border-white shadow-lg"
-                style={{
-                  left: `${activeX}px`,
-                  top: `${activeY}px`,
-                  transform: 'translate(-50%, -50%)',
-                  backgroundColor: activeColor,
-                  boxShadow: `0 0 0 4px ${hexToRgba(activeColor, 0.35)}`,
-                }}
-              />
-            </>
+          {/* Przewijany obszar profilu */}
+          <div
+            ref={scrollHostRef}
+            onScroll={(e) => setScrollLeft(e.currentTarget.scrollLeft)}
+            onWheel={handleWheel}
+            className="flex-1 h-full overflow-x-auto overflow-y-hidden relative"
+          >
+            <div
+              ref={plotHostRef}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerLeave={handlePointerLeave}
+              onPointerCancel={() => onHoverPointChange(null)}
+              className={`relative h-full ${isScrollable ? 'cursor-grab touch-pan-x' : 'cursor-crosshair touch-none'}`}
+              style={{ width: `${canvasCssW}px` }}
+            >
+              <canvas ref={canvasRef} className="block w-full h-full" />
+
+              {activePoint && (
+                <>
+                  <div
+                    className="pointer-events-none absolute w-px bg-slate-900/60 dark:bg-white/75"
+                    style={{
+                      left: `${activeX}px`,
+                      top: `${PAD_TOP}px`,
+                      height: `${plotH}px`,
+                    }}
+                  />
+                  <div
+                    className="pointer-events-none absolute w-3.5 h-3.5 rounded-full border-2 border-white shadow-lg"
+                    style={{
+                      left: `${activeX}px`,
+                      top: `${activeY}px`,
+                      transform: 'translate(-50%, -50%)',
+                      backgroundColor: activeColor,
+                      boxShadow: `0 0 0 4px ${hexToRgba(activeColor, 0.35)}`,
+                    }}
+                  />
+                </>
+              )}
+            </div>
+          </div>
+
+          {isClamped && (
+            <div className="pointer-events-none absolute bottom-1 right-2 px-1.5 py-0.5 rounded bg-slate-900/75 text-white text-[9px] font-medium">
+              Skala ograniczona (długa trasa)
+            </div>
           )}
         </div>
       )}

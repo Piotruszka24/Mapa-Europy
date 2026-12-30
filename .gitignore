@@ -31,4 +31,5 @@ server/tools/*.exe
 
 *.tsbuildinfo
 
+pliki_*.txt
 EuroMap_Portable/

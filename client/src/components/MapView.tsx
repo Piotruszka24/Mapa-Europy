@@ -227,62 +227,135 @@ const OFFLINE_MASK_IDS = {
   outlineLineLayer: 'euromap-offline-outline-line',
 } as const;
 
-function packsToInverseMask(packs: OfflinePackMeta[]): GeoJSON.FeatureCollection {
-  if (packs.length === 0) return EMPTY_FEATURE_COLLECTION;
-  const worldRing: Array<[number, number]> = [
-    [-180, -85.0511],
-    [180, -85.0511],
-    [180, 85.0511],
-    [-180, 85.0511],
-    [-180, -85.0511],
-  ];
-  // Otwory w kierunku zgodnym z ruchem wskazówek zegara (RFC 7946)
-  const holes: Array<Array<[number, number]>> = packs.map((pack) => {
-    const [w, s, e, n] = pack.manifest.bbox;
-    return [
-      [w, s],
-      [w, n],
-      [e, n],
-      [e, s],
-      [w, s],
-    ];
+const WORLD_W = -180;
+const WORLD_E = 180;
+const WORLD_S = -85.0511;
+const WORLD_N = 85.0511;
+
+function uniqueSorted(values: number[]): number[] {
+  const sorted = [...values].sort((a, b) => a - b);
+  const out: number[] = [];
+  for (const v of sorted) {
+    if (out.length === 0 || Math.abs(v - out[out.length - 1]) > 1e-7) {
+      out.push(v);
+    }
+  }
+  return out;
+}
+
+function buildOfflineMaskGeometry(packs: OfflinePackMeta[]): {
+  mask: GeoJSON.FeatureCollection;
+  outline: GeoJSON.FeatureCollection;
+} {
+  if (packs.length === 0) {
+    return { mask: EMPTY_FEATURE_COLLECTION, outline: EMPTY_FEATURE_COLLECTION };
+  }
+
+  const xVals = [WORLD_W, WORLD_E];
+  const yVals = [WORLD_S, WORLD_N];
+  const bboxes = packs.map((p) => {
+    const [w, s, e, n] = p.manifest.bbox;
+    const cw = Math.max(WORLD_W, Math.min(WORLD_E, w));
+    const ce = Math.max(WORLD_W, Math.min(WORLD_E, e));
+    const cs = Math.max(WORLD_S, Math.min(WORLD_N, s));
+    const cn = Math.max(WORLD_S, Math.min(WORLD_N, n));
+    xVals.push(cw, ce);
+    yVals.push(cs, cn);
+    return [cw, cs, ce, cn] as const;
   });
+
+  const xs = uniqueSorted(xVals);
+  const ys = uniqueSorted(yVals);
+  const cols = xs.length - 1;
+  const rows = ys.length - 1;
+
+  const isCovered = (ix: number, iy: number): boolean => {
+    if (ix < 0 || ix >= cols || iy < 0 || iy >= rows) return false;
+    const mx = (xs[ix] + xs[ix + 1]) / 2;
+    const my = (ys[iy] + ys[iy + 1]) / 2;
+    for (let i = 0; i < bboxes.length; i++) {
+      const [w, s, e, n] = bboxes[i];
+      if (mx >= w && mx <= e && my >= s && my <= n) return true;
+    }
+    return false;
+  };
+
+  // Maska jako osobne poziome pasy (bez dziur — bezpieczne dla nakładających się paczek)
+  const maskPolygons: GeoJSON.Position[][][] = [];
+  for (let iy = 0; iy < rows; iy++) {
+    const y0 = ys[iy];
+    const y1 = ys[iy + 1];
+    let ix = 0;
+    while (ix < cols) {
+      if (isCovered(ix, iy)) {
+        ix++;
+        continue;
+      }
+      const startX = xs[ix];
+      while (ix < cols && !isCovered(ix, iy)) {
+        ix++;
+      }
+      const endX = xs[ix];
+      maskPolygons.push([
+        [
+          [startX, y0],
+          [endX, y0],
+          [endX, y1],
+          [startX, y1],
+          [startX, y0],
+        ],
+      ]);
+    }
+  }
+
+  // Obramowanie wyłącznie po zewnętrznej krawędzi sumy paczek
+  const outlineLines: GeoJSON.Position[][] = [];
+  for (let iy = 0; iy < rows; iy++) {
+    const y0 = ys[iy];
+    const y1 = ys[iy + 1];
+    for (let ix = 0; ix < cols; ix++) {
+      if (!isCovered(ix, iy)) continue;
+      const x0 = xs[ix];
+      const x1 = xs[ix + 1];
+      if (!isCovered(ix, iy - 1)) outlineLines.push([[x0, y0], [x1, y0]]);
+      if (!isCovered(ix, iy + 1)) outlineLines.push([[x0, y1], [x1, y1]]);
+      if (!isCovered(ix - 1, iy)) outlineLines.push([[x0, y0], [x0, y1]]);
+      if (!isCovered(ix + 1, iy)) outlineLines.push([[x1, y0], [x1, y1]]);
+    }
+  }
+
   return {
-    type: 'FeatureCollection',
-    features: [
-      {
-        type: 'Feature',
-        properties: {},
-        geometry: { type: 'Polygon', coordinates: [worldRing, ...holes] },
-      },
-    ],
+    mask: {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          properties: {},
+          geometry: { type: 'MultiPolygon', coordinates: maskPolygons },
+        },
+      ],
+    },
+    outline: {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          properties: {},
+          geometry: { type: 'MultiLineString', coordinates: outlineLines },
+        },
+      ],
+    },
   };
 }
 
-function packsToOutlines(packs: OfflinePackMeta[]): GeoJSON.FeatureCollection {
-  return {
-    type: 'FeatureCollection',
-    features: packs.map((pack) => {
-      const [w, s, e, n] = pack.manifest.bbox;
-      return {
-        type: 'Feature',
-        properties: { name: pack.manifest.name },
-        geometry: {
-          type: 'Polygon',
-          coordinates: [
-            [
-              [w, s],
-              [e, s],
-              [e, n],
-              [w, n],
-              [w, s],
-            ],
-          ],
-        },
-      };
-    }),
-  };
+function packsToInverseMask(packs: OfflinePackMeta[]): GeoJSON.FeatureCollection {
+  return buildOfflineMaskGeometry(packs).mask;
 }
+
+function packsToOutlines(packs: OfflinePackMeta[]): GeoJSON.FeatureCollection {
+  return buildOfflineMaskGeometry(packs).outline;
+}
+
 
 
 const BBOX_IDS = {
@@ -892,6 +965,7 @@ export function MapView({
         paint: {
           'fill-color': '#f4f4f1',
           'fill-opacity': 1,
+          'fill-antialias': false,
         },
       });
     }

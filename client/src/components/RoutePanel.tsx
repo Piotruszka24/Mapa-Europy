@@ -25,7 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import type { RouteData, RoutingProfile, Waypoint } from '../types/route';
-import type { RouteAnalysis, RouteColorMode, SlopeBucketStat } from '../types/analysis';
+import type { HikingPaceMode, RouteAnalysis, RouteColorMode, SlopeBucketStat } from '../types/analysis';
 
 export interface RoutePanelProps {
   isPlanningMode: boolean;
@@ -48,6 +48,10 @@ export interface RoutePanelProps {
   onFitRoute: () => void;
   onSaveRoute?: () => void;
   onExportGpx?: () => void;
+  hikingPaceMode?: HikingPaceMode;
+  onHikingPaceModeChange?: (mode: HikingPaceMode) => void;
+  customSpeedKmh?: number;
+  onCustomSpeedKmhChange?: (speed: number) => void;
   embedded?: boolean;
 }
 
@@ -147,6 +151,10 @@ export function RoutePanel({
   onFitRoute,
   onSaveRoute,
   onExportGpx,
+  hikingPaceMode = 'standard',
+  onHikingPaceModeChange,
+  customSpeedKmh = 4.0,
+  onCustomSpeedKmhChange,
   embedded = false,
 }: RoutePanelProps) {
   const [expanded, setExpanded] = useState(true);
@@ -181,6 +189,56 @@ export function RoutePanel({
           Samochód
         </button>
       </div>
+
+      {/* Przełącznik tempa marszu: Standard (DIN) / Własne */}
+      {profile === 'hiking' && onHikingPaceModeChange && (
+        <div className="space-y-1.5 px-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              Tempo marszu
+            </span>
+            <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+              {(
+                [
+                  { id: 'standard', label: 'Standard' },
+                  { id: 'custom', label: 'Własne' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onHikingPaceModeChange(opt.id)}
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-semibold transition ${
+                    hikingPaceMode === opt.id
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {hikingPaceMode === 'custom' && onCustomSpeedKmhChange && (
+            <div className="flex items-center gap-2.5 pt-0.5">
+              <input
+                type="range"
+                min={2.0}
+                max={7.0}
+                step={0.1}
+                value={customSpeedKmh}
+                onChange={(e) => onCustomSpeedKmhChange(Number(e.target.value))}
+                className="flex-1 h-1.5 accent-emerald-600 cursor-pointer"
+                aria-label="Własna prędkość marszu w km/h"
+              />
+              <span className="text-[11px] font-mono font-semibold text-slate-800 dark:text-slate-200 w-14 text-right">
+                {customSpeedKmh.toFixed(1).replace('.', ',')} km/h
+              </span>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Pasek narzędzi */}
       <div className="flex flex-wrap items-center gap-1.5">
@@ -311,7 +369,6 @@ export function RoutePanel({
         </div>
       )}
 
-
       {routingError && (
         <div className="flex items-start gap-2 p-3 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-200">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
@@ -341,7 +398,11 @@ export function RoutePanel({
                   Czas
                 </span>
                 <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                  {analysis.durationSource === 'tobler' ? 'Tobler' : 'Auto'}
+                  {analysis.durationSource === 'valhalla'
+                    ? 'Auto'
+                    : hikingPaceMode === 'custom'
+                      ? 'Własne'
+                      : 'DIN'}
                 </span>
               </div>
               <div className="text-base font-bold text-slate-900 dark:text-white mt-0.5">
@@ -370,7 +431,7 @@ export function RoutePanel({
             </div>
           </div>
 
-                    {(onSaveRoute || onExportGpx) && (
+          {(onSaveRoute || onExportGpx) && (
             <div className="grid grid-cols-2 gap-2">
               {onSaveRoute && (
                 <button
@@ -394,7 +455,6 @@ export function RoutePanel({
               )}
             </div>
           )}
-
 
           {/* Przycisk rozwijania szczegółowych statystyk i wykresu profilu */}
           <button

@@ -31,11 +31,13 @@ import type {
   ZoomDetailMode,
 } from './types/map';
 import type { RouteData, RoutingProfile, Waypoint } from './types/route';
-import type { AnalyzedRoutePoint, RouteColorMode } from './types/analysis';
+import type { AnalyzedRoutePoint, HikingPaceMode, RouteColorMode } from './types/analysis';
 
 const LEGACY_ACTIVE_OFFLINE_PACK_KEY = 'euromap:activeOfflinePackId';
 const ACTIVE_OFFLINE_PACK_IDS_KEY = 'euromap:activeOfflinePackIds';
 const SOURCE_SELECTION_MODE_KEY = 'euromap:sourceSelectionMode';
+const HIKING_PACE_MODE_KEY = 'euromap_hiking_pace_mode';
+const HIKING_SPEED_KMH_KEY = 'euromap_hiking_speed_kmh';
 const AUTO_SWITCH_DEBOUNCE_MS = 700;
 
 const VALID_SELECTION_MODES = new Set<string>(['auto', 'online', 'offline', 'pc-local']);
@@ -57,6 +59,23 @@ function saveSourceSelectionMode(mode: SourceSelectionMode): void {
     localStorage.setItem(SOURCE_SELECTION_MODE_KEY, mode);
   } catch {
     // Ignoruj błąd zapisu
+  }
+}
+
+function loadHikingPaceMode(): HikingPaceMode {
+  try {
+    return localStorage.getItem(HIKING_PACE_MODE_KEY) === 'custom' ? 'custom' : 'standard';
+  } catch {
+    return 'standard';
+  }
+}
+
+function loadCustomSpeedKmh(): number {
+  try {
+    const raw = Number(localStorage.getItem(HIKING_SPEED_KMH_KEY));
+    return Number.isFinite(raw) && raw >= 2.0 && raw <= 7.0 ? raw : 4.0;
+  } catch {
+    return 4.0;
   }
 }
 
@@ -309,7 +328,7 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-    const handleOpenExportModal = () => {
+  const handleOpenExportModal = () => {
     setSelectedPlace(null);
     setIsSelectingBbox(false);
     setSelectedBbox(null);
@@ -334,7 +353,6 @@ export default function App() {
     setIsSelectingBbox(false);
     setIsExportModalOpen(true);
   };
-
 
   const handleToggleOfflinePack = useCallback(
     async (packId: string) => {
@@ -438,7 +456,14 @@ export default function App() {
 
   const [savedRoutesRefreshKey, setSavedRoutesRefreshKey] = useState(0);
   const skipNextRouteCalcRef = useRef(false);
-  const analysis = useMemo(() => (route ? analyzeRoute(route) : null), [route]);
+  const [hikingPaceMode, setHikingPaceMode] = useState<HikingPaceMode>(() => loadHikingPaceMode());
+  const [customSpeedKmh, setCustomSpeedKmh] = useState<number>(() => loadCustomSpeedKmh());
+
+  const paceMultiplier = hikingPaceMode === 'custom' ? 4.0 / customSpeedKmh : 1.0;
+  const analysis = useMemo(
+    () => (route ? analyzeRoute(route, paceMultiplier) : null),
+    [route, paceMultiplier]
+  );
 
   const hoveredPoint = useMemo(() => {
     if (!analysis || hoveredPointIndex === null) return null;
@@ -475,7 +500,7 @@ export default function App() {
   }, [checkServer]);
 
   useEffect(() => {
-        if (skipNextRouteCalcRef.current) {
+    if (skipNextRouteCalcRef.current) {
       skipNextRouteCalcRef.current = false;
       return;
     }
@@ -512,7 +537,7 @@ export default function App() {
     return () => {
       controller.abort();
     };
-     }, [waypoints, profile, serverStatus, activeOfflinePacks, isOnline, sourceSelectionMode]);
+  }, [waypoints, profile, serverStatus, activeOfflinePacks, isOnline, sourceSelectionMode]);
 
   const enrichWaypointName = useCallback((id: string, lng: number, lat: number) => {
     void reverseGeocode(lng, lat).then(({ name, subtitle }) => {
@@ -721,13 +746,30 @@ export default function App() {
     setFitBoundsTrigger((n) => n + 1);
   }, []);
 
-
   const handleSelectChartPoint = useCallback((point: AnalyzedRoutePoint) => {
     setFocusPoint((prev) => ({
       lng: point.lng,
       lat: point.lat,
       seq: (prev?.seq ?? 0) + 1,
     }));
+  }, []);
+
+  const handleHikingPaceModeChange = useCallback((mode: HikingPaceMode) => {
+    setHikingPaceMode(mode);
+    try {
+      localStorage.setItem(HIKING_PACE_MODE_KEY, mode);
+    } catch {
+      // Ignoruj błąd zapisu
+    }
+  }, []);
+
+  const handleCustomSpeedKmhChange = useCallback((speed: number) => {
+    setCustomSpeedKmh(speed);
+    try {
+      localStorage.setItem(HIKING_SPEED_KMH_KEY, String(speed));
+    } catch {
+      // Ignoruj błąd zapisu
+    }
   }, []);
 
   const routePanelProps = {
@@ -751,6 +793,10 @@ export default function App() {
     onFitRoute: () => setFitBoundsTrigger((n) => n + 1),
     onSaveRoute: () => void handleSaveCurrentRoute(),
     onExportGpx: handleExportCurrentGpx,
+    hikingPaceMode,
+    onHikingPaceModeChange: handleHikingPaceModeChange,
+    customSpeedKmh,
+    onCustomSpeedKmhChange: handleCustomSpeedKmhChange,
   };
 
   const controlPanelProps = {
@@ -943,7 +989,7 @@ export default function App() {
         onOpenSavedRoute={handleOpenSavedRoute}
       />
 
-       {isExportModalOpen && !isSelectingBbox && (
+      {isExportModalOpen && !isSelectingBbox && (
         <ExportPackModal
           bbox={selectedBbox}
           onClose={handleCancelSelectBbox}

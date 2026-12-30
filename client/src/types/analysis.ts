@@ -2,6 +2,8 @@ import type { RoutingProfile } from './route';
 
 export type RouteColorMode = 'slope' | 'solid';
 
+export type HikingPaceMode = 'standard' | 'custom';
+
 export type SlopeDirection = 'uphill' | 'downhill';
 
 export type SlopeBucketId = '0-5' | '5-10' | '10-15' | '15-20' | '20+';
@@ -71,7 +73,7 @@ export interface RouteAnalysis {
   minEleM: number;
   maxEleM: number;
   durationSec: number;
-  durationSource: 'tobler' | 'valhalla';
+  durationSource: 'din' | 'tobler' | 'valhalla';
   elevationSource: string | null;
   routingEngine: string | null;
   avgUphillGrade: number;

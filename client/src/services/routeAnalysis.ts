@@ -163,25 +163,37 @@ function sampleElevationAtDistance(cumDist: number[], ele: number[], targetDist:
 }
 
 /**
- * Funkcja Toblera (km/h) z korektą trudności szlaku w skali SAC.
+ * Norma alpejska DIN 33466 (w sekundach):
+ * 4 km/h w poziomie, 300 m/h w górę, 500 m/h w dół; większy czas + połowa mniejszego.
  */
-function computeToblerSpeedKmh(gradePercent: number, sacScale: string | null): number {
-  const slope = gradePercent / 100;
-  let speedKmh = 6 * Math.exp(-3.5 * Math.abs(slope + 0.05));
+function computeDin33466Sec(distM: number, ascendM: number, descendM: number): number {
+  const horizHours = Math.max(0, distM) / 4000;
+  const vertHours = Math.max(0, ascendM) / 300 + Math.max(0, descendM) / 500;
+  const major = Math.max(horizHours, vertHours);
+  const minor = Math.min(horizHours, vertHours);
+  return (major + 0.5 * minor) * 3600;
+}
 
-  if (sacScale === 'mountain_hiking') {
-    speedKmh *= 0.94;
-  } else if (sacScale === 'demanding_mountain_hiking') {
-    speedKmh *= 0.84;
-  } else if (
-    sacScale === 'alpine_hiking' ||
-    sacScale === 'demanding_alpine_hiking' ||
-    sacScale === 'difficult_alpine_hiking'
-  ) {
-    speedKmh *= 0.72;
+/**
+ * Mnożnik czasu marszu dla trudniejszych szlaków w skali SAC.
+ */
+/**function getSacTimeFactor(sacScale: string | null): number {
+  switch (sacScale) {
+    case 'mountain_hiking':
+      return 1.06;
+    case 'demanding_mountain_hiking':
+      return 1.18;
+    case 'alpine_hiking':
+    case 'demanding_alpine_hiking':
+    case 'difficult_alpine_hiking':
+      return 1.35;
+    default:
+      return 1.0;
   }
+}*/
 
-  return Math.max(0.6, speedKmh);
+function getSacTimeFactor(_sacScale: string | null): number {
+  return 1.0;
 }
 
 function extractRouteMetadata(route: RouteData): {
@@ -190,12 +202,12 @@ function extractRouteMetadata(route: RouteData): {
   routingEngine: string | null;
 } {
   const rawGeo = route.geojson as
-  | GeoJSON.Feature<GeoJSON.LineString>
-  | GeoJSON.FeatureCollection
-  | undefined;
-const props = (
-  rawGeo?.type === 'FeatureCollection' ? rawGeo.features?.[0]?.properties : rawGeo?.properties
-) as Record<string, unknown> | undefined;
+    | GeoJSON.Feature<GeoJSON.LineString>
+    | GeoJSON.FeatureCollection
+    | undefined;
+  const props = (
+    rawGeo?.type === 'FeatureCollection' ? rawGeo.features?.[0]?.properties : rawGeo?.properties
+  ) as Record<string, unknown> | undefined;
   const rawTime = props?.['total-time'];
   const parsedTime =
     typeof rawTime === 'string' || typeof rawTime === 'number' ? Number(rawTime) : NaN;
@@ -223,7 +235,7 @@ function buildEmptyBuckets(direction: SlopeDirection): SlopeBucketStat[] {
 /**
  * Główny silnik analizy trasy – działa w 100% lokalnie w przeglądarce.
  */
-export function analyzeRoute(route: RouteData): RouteAnalysis {
+export function analyzeRoute(route: RouteData, paceMultiplier = 1.0): RouteAnalysis {
   const meta = extractRouteMetadata(route);
   const srcPoints = route.points ?? [];
 
@@ -236,7 +248,7 @@ export function analyzeRoute(route: RouteData): RouteAnalysis {
       minEleM: srcPoints[0]?.ele ?? 0,
       maxEleM: srcPoints[0]?.ele ?? 0,
       durationSec: meta.valhallaTimeSec ?? 0,
-      durationSource: route.profile === 'car' ? 'valhalla' : 'tobler',
+      durationSource: route.profile === 'car' ? 'valhalla' : 'din',
       elevationSource: meta.elevationSource,
       routingEngine: meta.routingEngine,
       avgUphillGrade: 0,
@@ -328,7 +340,10 @@ export function analyzeRoute(route: RouteData): RouteAnalysis {
   let weightedDownhillGradeSum = 0;
   let steepestUphill: SteepestPointInfo | null = null;
   let steepestDownhill: SteepestPointInfo | null = null;
-  let toblerTotalSec = 0;
+
+  let rawDinBaseSum = 0;
+  let rawDinWeightedSum = 0;
+  const cumDinWeight = new Array<number>(n).fill(0);
 
   const analyzedPoints: AnalyzedRoutePoint[] = new Array(n);
   const segGrades = new Array<number>(n).fill(0);
@@ -416,9 +431,15 @@ export function analyzeRoute(route: RouteData): RouteAnalysis {
     const { bucketId, direction, color } = getSlopeColor(grade);
 
     if (d > 0) {
-      const speedKmh = computeToblerSpeedKmh(grade, pt.sacScale ?? null);
-      toblerTotalSec += ((d / 1000) / speedKmh) * 3600;
+      const segEleDiff = smoothedEle[i] - smoothedEle[i - 1];
+      const segAsc = segEleDiff > 0 ? segEleDiff : 0;
+      const segDesc = segEleDiff < 0 ? -segEleDiff : 0;
+      const segDinBase = computeDin33466Sec(d, segAsc, segDesc);
+      const sacFactor = getSacTimeFactor(pt.sacScale ?? null);
+      rawDinBaseSum += segDinBase;
+      rawDinWeightedSum += segDinBase * sacFactor;
     }
+    cumDinWeight[i] = rawDinWeightedSum;
 
     if (d > 0) {
       if (direction === 'uphill') {
@@ -478,7 +499,7 @@ export function analyzeRoute(route: RouteData): RouteAnalysis {
       highway: pt.highway ?? 'unknown',
       highwayLabel: pt.highwayLabel ?? 'Ścieżka',
       sacScale: pt.sacScale ?? null,
-      cumulativeTimeSec: toblerTotalSec,
+      cumulativeTimeSec: 0,
       cumulativeAscendM: Math.round(cumAscend[i]),
       remainingAscendM: Math.max(0, Math.round(totalAscendM - cumAscend[i])),
       remainingDescendM: Math.max(0, Math.round(totalDescendM - cumDescend[i])),
@@ -504,10 +525,24 @@ export function analyzeRoute(route: RouteData): RouteAnalysis {
   }
   flushSegmentFeature(totalDistanceM);
 
+  // Końcowy czas trasy i rozkład na punkty wykresu
+  const avgSacFactor = rawDinBaseSum > 0 ? rawDinWeightedSum / rawDinBaseSum : 1.0;
+  const dinTotalSec =
+    computeDin33466Sec(totalDistanceM, totalAscendM, totalDescendM) *
+    avgSacFactor *
+    paceMultiplier;
+
   const carDurationSec = meta.valhallaTimeSec ?? Math.round((totalDistanceM / 1000 / 60) * 3600);
-  if (isCar && totalDistanceM > 0) {
+  const finalDurationSec = isCar ? carDurationSec : dinTotalSec;
+
+  if (totalDistanceM > 0) {
     for (let i = 0; i < n; i++) {
-      analyzedPoints[i].cumulativeTimeSec = (cumDist[i] / totalDistanceM) * carDurationSec;
+      if (isCar || rawDinWeightedSum <= 0) {
+        analyzedPoints[i].cumulativeTimeSec = (cumDist[i] / totalDistanceM) * finalDurationSec;
+      } else {
+        analyzedPoints[i].cumulativeTimeSec =
+          (cumDinWeight[i] / rawDinWeightedSum) * finalDurationSec;
+      }
     }
   }
 
@@ -555,8 +590,8 @@ export function analyzeRoute(route: RouteData): RouteAnalysis {
     totalDescendM: Math.round(totalDescendM),
     minEleM: Math.round(minEleM),
     maxEleM: Math.round(maxEleM),
-    durationSec: isCar ? Math.round(carDurationSec) : Math.round(toblerTotalSec),
-    durationSource: isCar ? 'valhalla' : 'tobler',
+    durationSec: Math.round(finalDurationSec),
+    durationSource: isCar ? 'valhalla' : 'din',
     elevationSource: meta.elevationSource,
     routingEngine: meta.routingEngine,
     avgUphillGrade:

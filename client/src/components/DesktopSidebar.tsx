@@ -9,7 +9,11 @@ import {
 import { ControlPanel, type ControlPanelProps } from './ControlPanel';
 import { RoutePanel, type RoutePanelProps } from './RoutePanel';
 import { PlaceDetailsCard } from './PlaceDetailsCard';
+import { SearchPanel } from './SearchPanel';
+import { SavedRoutesPanel } from './SavedRoutesPanel';
 import type { SelectedPlace } from '../types/map';
+import type { SearchResult } from '../services/searchService';
+import type { SavedRoute } from '../services/savedRoutesStore';
 
 export type SidebarTab = 'planner' | 'search' | 'map' | 'saved';
 
@@ -24,6 +28,9 @@ interface DesktopSidebarProps {
   onClosePlace: () => void;
   onAddPlaceToRoute: (place: SelectedPlace) => void;
   onSetPlaceAsStart: (place: SelectedPlace) => void;
+  onSelectSearchResult: (result: SearchResult) => void;
+  savedRoutesRefreshKey: number;
+  onOpenSavedRoute: (saved: SavedRoute) => void;
 }
 
 const TABS: Array<{ id: SidebarTab; label: string; icon: typeof Navigation }> = [
@@ -44,6 +51,9 @@ export function DesktopSidebar({
   onClosePlace,
   onAddPlaceToRoute,
   onSetPlaceAsStart,
+  onSelectSearchResult,
+  savedRoutesRefreshKey,
+  onOpenSavedRoute,
 }: DesktopSidebarProps) {
   return (
     <aside
@@ -108,42 +118,21 @@ export function DesktopSidebar({
               {activeTab === 'planner' && <RoutePanel {...routePanelProps} embedded />}
 
               {activeTab === 'search' && (
-                <div className="p-4 space-y-4">
-                  <div className="relative">
-                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="text"
-                      disabled
-                      placeholder="Wyszukaj miejsce, szczyt, schronisko..."
-                      className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-500 placeholder:text-slate-400 cursor-not-allowed"
-                    />
-                  </div>
-                  <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-800 p-6 text-center space-y-1.5">
-                    <Search className="w-6 h-6 text-slate-400 dark:text-slate-500 mx-auto" />
-                    <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                      Wyszukiwanie miejsc pojawi się wkrótce
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      W przyszłości znajdziesz tu szczyty, przełęcze, schroniska i miejscowości.
-                    </p>
-                  </div>
-                </div>
+                <SearchPanel
+                  activeOfflinePacks={controlPanelProps.activeOfflinePacks}
+                  isOnline={controlPanelProps.isOnline}
+                  onSelectResult={onSelectSearchResult}
+                  autoFocus
+                />
               )}
 
               {activeTab === 'map' && <ControlPanel {...controlPanelProps} embedded />}
 
               {activeTab === 'saved' && (
-                <div className="p-4">
-                  <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-800 p-6 text-center space-y-1.5">
-                    <Bookmark className="w-6 h-6 text-slate-400 dark:text-slate-500 mx-auto" />
-                    <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                      Zapisane trasy pojawią się wkrótce
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Tutaj zapiszesz ulubione wycieczki i zaimportujesz ślady GPX.
-                    </p>
-                  </div>
-                </div>
+                <SavedRoutesPanel
+                  refreshKey={savedRoutesRefreshKey}
+                  onOpenRoute={onOpenSavedRoute}
+                />
               )}
             </>
           )}

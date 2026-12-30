@@ -3,10 +3,12 @@ import {
   Activity,
   AlertCircle,
   ArrowUpDown,
+  Bookmark,
   Car,
   ChevronDown,
   ChevronUp,
   Clock,
+  Download,
   Flame,
   Footprints,
   Loader2,
@@ -44,6 +46,8 @@ export interface RoutePanelProps {
   onReverseWaypoints: () => void;
   onClearRoute: () => void;
   onFitRoute: () => void;
+  onSaveRoute?: () => void;
+  onExportGpx?: () => void;
   embedded?: boolean;
 }
 
@@ -141,6 +145,8 @@ export function RoutePanel({
   onReverseWaypoints,
   onClearRoute,
   onFitRoute,
+  onSaveRoute,
+  onExportGpx,
   embedded = false,
 }: RoutePanelProps) {
   const [expanded, setExpanded] = useState(true);
@@ -363,6 +369,32 @@ export function RoutePanel({
               </div>
             </div>
           </div>
+
+                    {(onSaveRoute || onExportGpx) && (
+            <div className="grid grid-cols-2 gap-2">
+              {onSaveRoute && (
+                <button
+                  type="button"
+                  onClick={onSaveRoute}
+                  className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                >
+                  <Bookmark className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  Zapisz trasę
+                </button>
+              )}
+              {onExportGpx && (
+                <button
+                  type="button"
+                  onClick={onExportGpx}
+                  className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                >
+                  <Download className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                  Eksportuj GPX
+                </button>
+              )}
+            </div>
+          )}
+
 
           {/* Przycisk rozwijania szczegółowych statystyk i wykresu profilu */}
           <button

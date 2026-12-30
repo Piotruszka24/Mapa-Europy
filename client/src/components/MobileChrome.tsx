@@ -22,9 +22,13 @@ import { ControlPanel, SourceModeSelector, type ControlPanelProps } from './Cont
 import { RoutePanel, type RoutePanelProps } from './RoutePanel';
 import { MobileBottomSheet, type SheetSnap } from './MobileBottomSheet';
 import { PlaceDetailsCard } from './PlaceDetailsCard';
+import { SearchPanel } from './SearchPanel';
+import { SavedRoutesPanel } from './SavedRoutesPanel';
+import type { SearchResult } from '../services/searchService';
+import type { SavedRoute } from '../services/savedRoutesStore';
 import type { SelectedPlace } from '../types/map';
 
-type OverlaySheet = 'none' | 'layers' | 'menu';
+type OverlaySheet = 'none' | 'layers' | 'menu' | 'search';
 type MenuTab = 'map' | 'saved';
 
 interface MobileChromeProps {
@@ -37,6 +41,9 @@ interface MobileChromeProps {
   onClosePlace: () => void;
   onAddPlaceToRoute: (place: SelectedPlace) => void;
   onSetPlaceAsStart: (place: SelectedPlace) => void;
+  onSelectSearchResult: (result: SearchResult) => void;
+  savedRoutesRefreshKey: number;
+  onOpenSavedRoute: (saved: SavedRoute) => void;
 }
 
 function formatDistance(meters: number): string {
@@ -62,6 +69,9 @@ export function MobileChrome({
   onClosePlace,
   onAddPlaceToRoute,
   onSetPlaceAsStart,
+  onSelectSearchResult,
+  savedRoutesRefreshKey,
+  onOpenSavedRoute,
 }: MobileChromeProps) {
   const [overlaySheet, setOverlaySheet] = useState<OverlaySheet>('none');
   const [menuTab, setMenuTab] = useState<MenuTab>('map');
@@ -191,7 +201,7 @@ export function MobileChrome({
           type="button"
           onClick={() => {
             setGpsNotice(null);
-            setIsSearchNoticeOpen((prev) => !prev);
+            openOverlaySheet('search');
           }}
           className="w-full h-12 px-4 rounded-full bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-700/80 shadow-lg flex items-center gap-3 text-left text-sm text-slate-500 dark:text-slate-400 active:scale-[0.99] transition"
         >
@@ -273,6 +283,25 @@ export function MobileChrome({
           </button>
         </div>
       )}
+
+      {/* Karta 0: Wyszukiwarka */}
+      <MobileBottomSheet
+        isOpen={overlaySheet === 'search'}
+        onClose={() => setOverlaySheet('none')}
+        title="Wyszukaj miejsce"
+        subtitle="Szczyty, schroniska, przełęcze i miejscowości"
+      >
+        <SearchPanel
+          activeOfflinePacks={controlPanelProps.activeOfflinePacks}
+          isOnline={controlPanelProps.isOnline}
+          onSelectResult={(res) => {
+            setOverlaySheet('none');
+            onSelectSearchResult(res);
+          }}
+          autoFocus
+        />
+      </MobileBottomSheet>
+
 
       {/* Karta 1: Szybki wybór warstw i źródła mapy */}
       <MobileBottomSheet
@@ -406,17 +435,14 @@ export function MobileChrome({
         {menuTab === 'map' ? (
           <ControlPanel {...wrappedControlPanelProps} embedded />
         ) : (
-          <div className="p-4">
-            <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-800 p-6 text-center space-y-1.5">
-              <Bookmark className="w-6 h-6 text-slate-400 dark:text-slate-500 mx-auto" />
-              <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                Zapisane trasy pojawią się wkrótce
-              </p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Tutaj zapiszesz ulubione wycieczki i zaimportujesz ślady GPX.
-              </p>
-            </div>
-          </div>
+            <SavedRoutesPanel
+            refreshKey={savedRoutesRefreshKey}
+            onOpenRoute={(saved) => {
+              setOverlaySheet('none');
+              onOpenSavedRoute(saved);
+            }}
+          />
+
         )}
       </MobileBottomSheet>
 

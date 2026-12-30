@@ -13,6 +13,9 @@ import { fetchServerStatus } from './services/serverApi';
 import { calculateRoute } from './services/brouterApi';
 import { reverseGeocode } from './services/geocodeApi';
 import { analyzeRoute } from './services/routeAnalysis';
+import type { SearchResult } from './services/searchService';
+import { saveRoute, type SavedRoute } from './services/savedRoutesStore';
+import { downloadGpxFile, exportRouteToGpx } from './services/gpxUtils';
 import {
   getOfflinePack,
   pointInBbox,
@@ -433,6 +436,8 @@ export default function App() {
     [canUseLocalPc]
   );
 
+  const [savedRoutesRefreshKey, setSavedRoutesRefreshKey] = useState(0);
+  const skipNextRouteCalcRef = useRef(false);
   const analysis = useMemo(() => (route ? analyzeRoute(route) : null), [route]);
 
   const hoveredPoint = useMemo(() => {
@@ -470,6 +475,10 @@ export default function App() {
   }, [checkServer]);
 
   useEffect(() => {
+        if (skipNextRouteCalcRef.current) {
+      skipNextRouteCalcRef.current = false;
+      return;
+    }
     if (waypoints.length < 2) {
       setRoute(null);
       setRoutingError(null);
@@ -644,6 +653,75 @@ export default function App() {
     });
   }, []);
 
+  const handleSelectSearchResult = useCallback((result: SearchResult) => {
+    setSelectedPlace({
+      name: result.name,
+      kind: result.kind,
+      kindLabel: result.kindLabel,
+      ele: result.ele,
+      lng: result.lng,
+      lat: result.lat,
+      subtitle: result.subtitle,
+    });
+    setIsSidebarOpen(true);
+    setFocusPoint((prev) => ({
+      lng: result.lng,
+      lat: result.lat,
+      seq: (prev?.seq ?? 0) + 1,
+    }));
+  }, []);
+
+  const handleSaveCurrentRoute = useCallback(async () => {
+    if (!route || !analysis || analysis.totalDistanceM <= 0) return;
+    const defaultName =
+      waypoints.length >= 2 && waypoints[0].name && waypoints[waypoints.length - 1].name
+        ? `${waypoints[0].name} – ${waypoints[waypoints.length - 1].name}`
+        : `Trasa ${new Date().toLocaleDateString('pl-PL')}`;
+
+    const name = window.prompt('Podaj nazwę trasy:', defaultName);
+    if (!name || !name.trim()) return;
+
+    await saveRoute({
+      name: name.trim(),
+      profile,
+      waypoints,
+      route,
+      summary: {
+        distanceM: analysis.totalDistanceM,
+        durationSec: analysis.durationSec,
+        ascendM: analysis.totalAscendM,
+        descendM: analysis.totalDescendM,
+      },
+    });
+    setSavedRoutesRefreshKey((k) => k + 1);
+    setSidebarTab('saved');
+    setIsSidebarOpen(true);
+  }, [route, analysis, waypoints, profile]);
+
+  const handleExportCurrentGpx = useCallback(() => {
+    if (!route) return;
+    const name =
+      waypoints.length >= 2 && waypoints[0].name && waypoints[waypoints.length - 1].name
+        ? `${waypoints[0].name} – ${waypoints[waypoints.length - 1].name}`
+        : 'trasa-euromap';
+    downloadGpxFile(name, exportRouteToGpx(name, route, waypoints));
+  }, [route, waypoints]);
+
+  const handleOpenSavedRoute = useCallback((saved: SavedRoute) => {
+    skipNextRouteCalcRef.current = true;
+    setSelectedPlace(null);
+    setRoutingError(null);
+    setProfile(saved.profile);
+    setWaypoints(saved.waypoints);
+    setRoute(saved.route);
+    setHoveredPointIndex(null);
+    setIsRouteStatsOpen(true);
+    setSidebarTab('planner');
+    setIsSidebarOpen(true);
+    setFitBoundsTrigger((n) => n + 1);
+  }, []);
+
+
   const handleSelectChartPoint = useCallback((point: AnalyzedRoutePoint) => {
     setFocusPoint((prev) => ({
       lng: point.lng,
@@ -671,6 +749,8 @@ export default function App() {
     onReverseWaypoints: handleReverseWaypoints,
     onClearRoute: handleClearRoute,
     onFitRoute: () => setFitBoundsTrigger((n) => n + 1),
+    onSaveRoute: () => void handleSaveCurrentRoute(),
+    onExportGpx: handleExportCurrentGpx,
   };
 
   const controlPanelProps = {
@@ -841,6 +921,9 @@ export default function App() {
         onClosePlace={handleClosePlace}
         onAddPlaceToRoute={handleAddPlaceToRoute}
         onSetPlaceAsStart={handleSetPlaceAsStart}
+        onSelectSearchResult={handleSelectSearchResult}
+        savedRoutesRefreshKey={savedRoutesRefreshKey}
+        onOpenSavedRoute={handleOpenSavedRoute}
       />
 
       {/* Panel boczny po prawej (desktop) */}
@@ -855,6 +938,9 @@ export default function App() {
         onClosePlace={handleClosePlace}
         onAddPlaceToRoute={handleAddPlaceToRoute}
         onSetPlaceAsStart={handleSetPlaceAsStart}
+        onSelectSearchResult={handleSelectSearchResult}
+        savedRoutesRefreshKey={savedRoutesRefreshKey}
+        onOpenSavedRoute={handleOpenSavedRoute}
       />
 
        {isExportModalOpen && !isSelectingBbox && (

@@ -82,7 +82,8 @@ export const OVERLAY_IDS = {
 export function getActiveDemConfig(
   serverStatus: ServerStatus | null,
   sourceMode: MapSourceMode = 'online',
-  activeOfflinePacks: OfflinePackMeta[] = []
+  activeOfflinePacks: OfflinePackMeta[] = [],
+  useHybridOfflineDem = false
 ): {
   tileUrl: string;
   minzoom?: number;
@@ -90,16 +91,33 @@ export function getActiveDemConfig(
   bounds?: [number, number, number, number];
   isLocal: boolean;
 } {
-  if (sourceMode === 'offline') {
+  if (sourceMode === 'offline' || useHybridOfflineDem) {
     const demPacks = activeOfflinePacks.filter((pack) => Boolean(pack.manifest.layers.demTiles));
     if (demPacks.length > 0) {
-      const minzoom = Math.min(...demPacks.map((p) => p.manifest.layers.demTiles!.minZoom));
-      const maxzoom = Math.max(...demPacks.map((p) => p.manifest.layers.demTiles!.maxZoom));
-      const bounds = getCombinedBbox(demPacks) ?? undefined;
       const versionKey = demPacks
         .map((p) => p.id)
         .sort()
         .join(',');
+
+      if (useHybridOfflineDem && sourceMode !== 'offline') {
+        const localMaxZoom = Math.max(
+          ...demPacks.map((p) => p.manifest.layers.demTiles!.maxZoom)
+        );
+        return {
+          tileUrl: getOfflineResourceUrl(
+            OFFLINE_MERGED_PACK_ID,
+            'tiles/dem/{z}/{x}/{y}.png',
+            versionKey,
+            { allowOnlineFallback: true }
+          ),
+          maxzoom: Math.max(12, Math.min(localMaxZoom, 14)),
+          isLocal: true,
+        };
+      }
+
+      const minzoom = Math.min(...demPacks.map((p) => p.manifest.layers.demTiles!.minZoom));
+      const maxzoom = Math.max(...demPacks.map((p) => p.manifest.layers.demTiles!.maxZoom));
+      const bounds = getCombinedBbox(demPacks) ?? undefined;
 
       return {
         tileUrl: getOfflineResourceUrl(
@@ -652,11 +670,17 @@ export function buildOnlineAlpineStyle(): StyleSpecification {
  * Kontrastowy styl alpejski dla lokalnych plików Protomaps PMTiles (zbliżony do Mapy.com).
  * Faktury piargów, skał, kosodrzewiny, hillshade i warstwice trafiają POD warstwę water-fill.
  */
-export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
+export function buildLocalPcStyle(
+  basemapFilename: string,
+  allowOnlineFallback = false
+): StyleSpecification {
+  if (allowOnlineFallback) {
+    return buildOnlineAlpineStyle();
+  }
   const baseUrl = getServerBaseUrl();
   const pmtilesUrl = `pmtiles://${baseUrl}/maps/${encodeURIComponent(basemapFilename)}`;
 
-  return {
+  const style: StyleSpecification = {
     version: 8,
     name: 'EuroMap Alpine Topo (Local PC)',
     glyphs: `${baseUrl}/fonts/{fontstack}/{range}.pbf`,
@@ -904,6 +928,8 @@ export function buildLocalPcStyle(basemapFilename: string): StyleSpecification {
       },
     ],
   };
+
+  return style;
 }
 
 /**

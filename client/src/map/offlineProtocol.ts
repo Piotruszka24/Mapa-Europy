@@ -11,21 +11,27 @@ import { registerPMTilesArchive } from './protocols';
 
 export const OFFLINE_PROTOCOL = 'offlinepack';
 export const OFFLINE_VECTOR_PROTOCOL = 'offlinevector';
+export const HYBRID_TRAILS_PROTOCOL = 'hybridtrails';
 export const OFFLINE_MERGED_PACK_ID = 'merged';
 export const OFFLINE_PMTILES_PREFIX = 'offlinepack-';
+
+const ONLINE_TERRARIUM_DEM_URL =
+  'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
+const ONLINE_WAYMARKED_TRAILS_URL = 'https://tile.waymarkedtrails.org/hiking/{z}/{x}/{y}.png';
 
 const EMPTY_FEATURE_COLLECTION: GeoJSON.FeatureCollection = {
   type: 'FeatureCollection',
   features: [],
 };
 
-// 1x1 przezroczysty PNG dla brakujących kafelków rastrowych (hillshade) poza zakresem paczki
+// 1x1 przezroczysty PNG dla brakujących kafelków rastrowych (hillshade / trails)
 const TRANSPARENT_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
 
 let transparentPngBytes: Uint8Array | null = null;
 let isOfflineProtocolRegistered = false;
 let isOfflineVectorProtocolRegistered = false;
+let isHybridTrailsProtocolRegistered = false;
 
 let activeOfflinePacks: OfflinePackMeta[] = [];
 const pmTilesCache = new Map<string, PMTiles>();
@@ -51,11 +57,18 @@ function getTransparentPngBuffer(): ArrayBuffer {
   return transparentPngBytes.slice().buffer;
 }
 
-function parseOfflineUrl(url: string): { packId: string; entryPath: string } | null {
+function parseOfflineUrl(
+  url: string
+): { packId: string; entryPath: string; allowOnlineFallback: boolean } | null {
   const prefix = `${OFFLINE_PROTOCOL}://`;
   if (!url.startsWith(prefix)) return null;
 
-  const withoutQuery = url.slice(prefix.length).split('?')[0];
+  const rest = url.slice(prefix.length);
+  const qIndex = rest.indexOf('?');
+  const withoutQuery = qIndex >= 0 ? rest.slice(0, qIndex) : rest;
+  const query = qIndex >= 0 ? rest.slice(qIndex + 1) : '';
+  const allowOnlineFallback = query.split('&').includes('fallback=online');
+
   const slashIndex = withoutQuery.indexOf('/');
   if (slashIndex <= 0) return null;
 
@@ -63,7 +76,7 @@ function parseOfflineUrl(url: string): { packId: string; entryPath: string } | n
   const entryPath = decodeURIComponent(withoutQuery.slice(slashIndex + 1)).replace(/^\/+/, '');
   if (!packId || !entryPath) return null;
 
-  return { packId, entryPath };
+  return { packId, entryPath, allowOnlineFallback };
 }
 
 function parseVectorTileUrl(url: string): { z: number; x: number; y: number } | null {
@@ -76,13 +89,73 @@ function parseVectorTileUrl(url: string): { z: number; x: number; y: number } | 
   };
 }
 
+function parseHybridTrailsUrl(url: string): { z: number; x: number; y: number } | null {
+  const match = url.match(/^hybridtrails:\/\/(\d+)\/(\d+)\/(\d+)(?:\?.*)?$/i);
+  if (!match) return null;
+  return {
+    z: Number(match[1]),
+    x: Number(match[2]),
+    y: Number(match[3]),
+  };
+}
+
+function lngToTileX(lng: number, z: number): number {
+  return ((lng + 180) / 360) * 2 ** z;
+}
+
+function latToTileY(lat: number, z: number): number {
+  const clamped = Math.max(-85.0511, Math.min(85.0511, lat));
+  const rad = (clamped * Math.PI) / 180;
+  return ((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2) * 2 ** z;
+}
+
+async function clipRasterTileOutsideBboxes(
+  blob: Blob,
+  z: number,
+  x: number,
+  y: number,
+  bboxes: Array<[number, number, number, number]>
+): Promise<ArrayBuffer> {
+  const bitmap = await createImageBitmap(blob);
+  try {
+    const width = bitmap.width || 256;
+    const height = bitmap.height || 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return await blob.arrayBuffer();
+
+    ctx.drawImage(bitmap, 0, 0, width, height);
+
+    for (const [pw, ps, pe, pn] of bboxes) {
+      const px0 = Math.max(0, Math.floor((lngToTileX(pw, z) - x) * width));
+      const px1 = Math.min(width, Math.ceil((lngToTileX(pe, z) - x) * width));
+      const py0 = Math.max(0, Math.floor((latToTileY(pn, z) - y) * height));
+      const py1 = Math.min(height, Math.ceil((latToTileY(ps, z) - y) * height));
+      if (px1 > px0 && py1 > py0) {
+        ctx.clearRect(px0, py0, px1 - px0, py1 - py0);
+      }
+    }
+
+    const outBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+    return outBlob ? await outBlob.arrayBuffer() : await blob.arrayBuffer();
+  } finally {
+    bitmap.close();
+  }
+}
+
 export function getOfflineResourceUrl(
   packId: string,
   entryPath: string,
-  versionKey?: string
+  versionKey?: string,
+  options?: { allowOnlineFallback?: boolean }
 ): string {
   const cleanPath = entryPath.replace(/^\/+/, '');
-  const suffix = versionKey ? `?v=${encodeURIComponent(versionKey)}` : '';
+  const params: string[] = [];
+  if (versionKey) params.push(`v=${encodeURIComponent(versionKey)}`);
+  if (options?.allowOnlineFallback) params.push('fallback=online');
+  const suffix = params.length > 0 ? `?${params.join('&')}` : '';
   // Celowo nie kodujemy cleanPath, aby MapLibre mogło podstawić {z}/{x}/{y}
   return `${OFFLINE_PROTOCOL}://${encodeURIComponent(packId)}/${cleanPath}${suffix}`;
 }
@@ -90,6 +163,11 @@ export function getOfflineResourceUrl(
 export function getOfflineMergedVectorTileUrl(versionKey?: string): string {
   const suffix = versionKey ? `?v=${encodeURIComponent(versionKey)}` : '';
   return `${OFFLINE_VECTOR_PROTOCOL}://{z}/{x}/{y}${suffix}`;
+}
+
+export function getHybridTrailsTileUrl(versionKey?: string): string {
+  const suffix = versionKey ? `?v=${encodeURIComponent(versionKey)}` : '';
+  return `${HYBRID_TRAILS_PROTOCOL}://{z}/{x}/{y}${suffix}`;
 }
 
 export function getOfflinePMTilesKey(packId: string): string {
@@ -269,7 +347,11 @@ async function readMergedGeojson(
   };
 }
 
-async function readMergedBinary(entryPath: string, signal: AbortSignal): Promise<ArrayBuffer> {
+async function readMergedBinary(
+  entryPath: string,
+  signal: AbortSignal,
+  allowOnlineFallback = false
+): Promise<ArrayBuffer> {
   const packsSnapshot = activeOfflinePacks;
   const tileMatch = entryPath.match(/^tiles\/(dem|hillshade)\/(\d+)\/(\d+)\/(\d+)\.[a-z0-9]+$/i);
 
@@ -308,8 +390,17 @@ async function readMergedBinary(entryPath: string, signal: AbortSignal): Promise
       }
     }
 
-    // Dla DEM nie zwracamy pustego/czarnego PNG (dałoby to sztuczny uskok wysokości na krawędzi)
+    // Dla DEM nie zwracamy pustego/czarnego PNG; w trybie hybrydowym doczytujemy z AWS Terrarium
     if (layerType === 'dem') {
+      if (allowOnlineFallback && (typeof navigator === 'undefined' || navigator.onLine)) {
+        const onlineUrl = ONLINE_TERRARIUM_DEM_URL.replace('{z}', String(z))
+          .replace('{x}', String(x))
+          .replace('{y}', String(y));
+        const res = await fetch(onlineUrl, { signal });
+        if (res.ok) {
+          return await res.arrayBuffer();
+        }
+      }
       throw new Error(`Brak kafelka DEM w aktywnych paczkach offline: ${entryPath}`);
     }
     return getTransparentPngBuffer();
@@ -361,7 +452,7 @@ export function ensureOfflineProtocol(): void {
           throw new Error(`Nieprawidłowy adres zasobu offline: ${params.url}`);
         }
 
-        const { packId, entryPath } = parsed;
+        const { packId, entryPath, allowOnlineFallback } = parsed;
         const lower = entryPath.toLowerCase();
         const isJson =
           params.type === 'json' ||
@@ -378,7 +469,11 @@ export function ensureOfflineProtocol(): void {
             };
           }
 
-          const data = await readMergedBinary(entryPath, abortController.signal);
+          const data = await readMergedBinary(
+            entryPath,
+            abortController.signal,
+            allowOnlineFallback
+          );
           return { data };
         }
 
@@ -469,6 +564,69 @@ export function ensureOfflineProtocol(): void {
       }
     );
   }
+
+  if (!isHybridTrailsProtocolRegistered) {
+    isHybridTrailsProtocolRegistered = true;
+
+    maplibregl.addProtocol(
+      HYBRID_TRAILS_PROTOCOL,
+      async (params: RequestParameters, abortController: AbortController) => {
+        if (abortController.signal.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          return { data: getTransparentPngBuffer() };
+        }
+
+        const parsed = parseHybridTrailsUrl(params.url);
+        if (!parsed) {
+          return { data: getTransparentPngBuffer() };
+        }
+
+        const { z, x, y } = parsed;
+        const trailBboxes: Array<[number, number, number, number]> = [];
+
+        // Szlaki wektorowe z paczki rysują się od zoom 10 — poniżej nie wycinamy rastra
+        if (z >= 10) {
+          const tileBbox = tileToBbox(z, x, y);
+          const [tw, ts, te, tn] = tileBbox;
+
+          for (const pack of activeOfflinePacks) {
+            if (!findGeojsonEntryInPack(pack, 'topo-trails.geojson')) continue;
+            const pb = pack.manifest.bbox;
+            if (!bboxesIntersect(tileBbox, pb)) continue;
+            if (pb[0] <= tw && pb[2] >= te && pb[1] <= ts && pb[3] >= tn) {
+              return { data: getTransparentPngBuffer() };
+            }
+            trailBboxes.push(pb);
+          }
+        }
+
+        const onlineUrl = ONLINE_WAYMARKED_TRAILS_URL.replace('{z}', String(z))
+          .replace('{x}', String(x))
+          .replace('{y}', String(y));
+
+        try {
+          const res = await fetch(onlineUrl, { signal: abortController.signal });
+          if (!res.ok) {
+            return { data: getTransparentPngBuffer() };
+          }
+          if (trailBboxes.length === 0) {
+            return { data: await res.arrayBuffer() };
+          }
+          const blob = await res.blob();
+          if (abortController.signal.aborted) {
+            throw new DOMException('Aborted', 'AbortError');
+          }
+          const clipped = await clipRasterTileOutsideBboxes(blob, z, x, y, trailBboxes);
+          return { data: clipped };
+        } catch (err) {
+          if (isAbortError(err)) throw err;
+          return { data: getTransparentPngBuffer() };
+        }
+      }
+    );
+  }
 }
 
 export class IndexedDbPMTilesSource implements Source {
@@ -499,10 +657,6 @@ export class IndexedDbPMTilesSource implements Source {
   }
 
   async getBytes(offset: number, length: number, signal?: AbortSignal): Promise<RangeResponse> {
-    if (signal?.aborted) {
-      throw new DOMException('Aborted', 'AbortError');
-    }
-
     const blob = await this.getBlob();
     const end = Math.min(blob.size, offset + length);
     const data = await blob.slice(offset, end).arrayBuffer();
@@ -530,7 +684,7 @@ export function registerOfflinePMTiles(packId: string, entryPath = 'basemap.pmti
 
 /**
  * Odczytuje surowe bajty zasobu offlinepack:// (np. dla maplibre-contour z worker: false).
- * Zwraca null, jeśli plik nie istnieje w aktywnych paczkach.
+ * Zwraca null, jeśli plik nie istnieje w aktywnych paczkach (ani w fallbacku online).
  */
 export async function fetchOfflineResourceBuffer(
   url: string,
@@ -539,12 +693,12 @@ export async function fetchOfflineResourceBuffer(
   const parsed = parseOfflineUrl(url);
   if (!parsed) return null;
 
-  const { packId, entryPath } = parsed;
+  const { packId, entryPath, allowOnlineFallback } = parsed;
   const effectiveSignal = signal ?? new AbortController().signal;
 
   if (packId === OFFLINE_MERGED_PACK_ID) {
     try {
-      return await readMergedBinary(entryPath, effectiveSignal);
+      return await readMergedBinary(entryPath, effectiveSignal, allowOnlineFallback);
     } catch (err) {
       if (isAbortError(err)) throw err;
       return null;

@@ -18,7 +18,6 @@ import { saveRoute, type SavedRoute } from './services/savedRoutesStore';
 import { downloadGpxFile, exportRouteToGpx } from './services/gpxUtils';
 import {
   getOfflinePack,
-  pointInBbox,
   sortPacksByPriority,
   type OfflinePackMeta,
 } from './services/offlinePackStore';
@@ -38,7 +37,6 @@ const ACTIVE_OFFLINE_PACK_IDS_KEY = 'euromap:activeOfflinePackIds';
 const SOURCE_SELECTION_MODE_KEY = 'euromap:sourceSelectionMode';
 const HIKING_PACE_MODE_KEY = 'euromap_hiking_pace_mode';
 const HIKING_SPEED_KMH_KEY = 'euromap_hiking_speed_kmh';
-const AUTO_SWITCH_DEBOUNCE_MS = 700;
 
 const VALID_SELECTION_MODES = new Set<string>(['auto', 'online', 'offline', 'pc-local']);
 
@@ -156,7 +154,6 @@ export default function App() {
   const [sourceSelectionMode, setSourceSelectionMode] = useState<SourceSelectionMode>(() =>
     loadSourceSelectionMode()
   );
-  const [debouncedInOfflinePackArea, setDebouncedInOfflinePackArea] = useState(false);
 
   const [detailMode, setDetailMode] = useState<ZoomDetailMode>('vector');
   const [isDetailZoomAvailable, setIsDetailZoomAvailable] = useState(true);
@@ -202,10 +199,6 @@ export default function App() {
   activeOfflinePacksRef.current = activeOfflinePacks;
   const sourceSelectionModeRef = useRef<SourceSelectionMode>(sourceSelectionMode);
   sourceSelectionModeRef.current = sourceSelectionMode;
-  const coordsRef = useRef(coords);
-  coordsRef.current = coords;
-  // Okno ochronne, aby animacja fitBounds (np. „Pokaż na mapie”) nie przełączyła w locie trybu auto na online
-  const autoOfflineGraceUntilRef = useRef(0);
 
   const activeOfflinePackIds = useMemo(
     () => activeOfflinePacks.map((pack) => pack.id),
@@ -238,63 +231,27 @@ export default function App() {
   }, [activeOfflinePacks]);
 
   // Sprawdzenie, czy środek mapy (przy zoom >= 8) leży wewnątrz którejkolwiek aktywnej paczki
-  const rawInOfflinePackArea = useMemo(() => {
-    if (activeOfflinePacks.length === 0 || coords.zoom < 8) return false;
-    return activeOfflinePacks.some((pack) =>
-      pointInBbox(coords.lng, coords.lat, pack.manifest.bbox)
-    );
-  }, [activeOfflinePacks, coords.zoom, coords.lng, coords.lat]);
-
-  // Debounce 700 ms wyłącznie dla automatycznego przełączania przy przesuwaniu mapy online
-  useEffect(() => {
-    if (activeOfflinePacks.length === 0) {
-      setDebouncedInOfflinePackArea(false);
-      return;
-    }
-
-    if (rawInOfflinePackArea === debouncedInOfflinePackArea) {
-      return;
-    }
-
-    const remainingGrace = autoOfflineGraceUntilRef.current - Date.now();
-    const delayMs =
-      !rawInOfflinePackArea && remainingGrace > AUTO_SWITCH_DEBOUNCE_MS
-        ? remainingGrace
-        : AUTO_SWITCH_DEBOUNCE_MS;
-
-    const timer = window.setTimeout(() => {
-      setDebouncedInOfflinePackArea(rawInOfflinePackArea);
-    }, delayMs);
-
-    return () => window.clearTimeout(timer);
-  }, [rawInOfflinePackArea, debouncedInOfflinePackArea, activeOfflinePacks.length]);
-
   const canUseLocalPc = !isStandalonePwa && Boolean(serverStatus?.hasLocalBasemap);
-  const hasOfflinePacks = activeOfflinePacks.length > 0;
+const hasOfflinePacks = activeOfflinePacks.length > 0;
+const allowOnlineFallback = sourceSelectionMode === 'auto' && isOnline;
 
-  // Efektywne źródło podkładu przekazywane do MapView
-  const sourceMode: MapSourceMode = useMemo(() => {
-    if (sourceSelectionMode !== 'auto') {
-      if (sourceSelectionMode === 'offline') {
-        return hasOfflinePacks ? 'offline' : 'online';
-      }
-      if (sourceSelectionMode === 'pc-local') {
-        return canUseLocalPc ? 'pc-local' : 'online';
-      }
-      return 'online';
+// Efektywne źródło podkładu przekazywane do MapView
+const sourceMode: MapSourceMode = useMemo(() => {
+  if (sourceSelectionMode !== 'auto') {
+    if (sourceSelectionMode === 'offline') {
+      return hasOfflinePacks ? 'offline' : 'online';
     }
-
-    if (canUseLocalPc) return 'pc-local';
-    if (!isOnline && hasOfflinePacks) return 'offline';
-    if (hasOfflinePacks && debouncedInOfflinePackArea) return 'offline';
+    if (sourceSelectionMode === 'pc-local') {
+      return canUseLocalPc ? 'pc-local' : 'online';
+    }
     return 'online';
-  }, [
-    sourceSelectionMode,
-    hasOfflinePacks,
-    canUseLocalPc,
-    isOnline,
-    debouncedInOfflinePackArea,
-  ]);
+  }
+
+  if (canUseLocalPc) return 'pc-local';
+  if (!isOnline && hasOfflinePacks) return 'offline';
+  return 'online';
+}, [sourceSelectionMode, hasOfflinePacks, canUseLocalPc, isOnline]);
+
 
   // Przywrócenie zapisanej listy aktywnych paczek (z migracją ze starego pojedynczego klucza)
   useEffect(() => {
@@ -311,14 +268,6 @@ export default function App() {
 
         setActiveOfflinePacksInProtocol(valid);
         setActiveOfflinePacks(valid);
-
-        const currentCoords = coordsRef.current;
-        const startsInsidePack =
-          currentCoords.zoom >= 8 &&
-          valid.some((pack) => pointInBbox(currentCoords.lng, currentCoords.lat, pack.manifest.bbox));
-        if (startsInsidePack) {
-          setDebouncedInOfflinePackArea(true);
-        }
 
         const currentSelection = sourceSelectionModeRef.current;
         if (currentSelection === 'offline' || (currentSelection === 'auto' && !navigator.onLine)) {
@@ -387,8 +336,6 @@ export default function App() {
       if (wasEmpty) {
         if (sourceSelectionModeRef.current === 'auto') {
           if (!canUseLocalPc) {
-            autoOfflineGraceUntilRef.current = Date.now() + 2500;
-            setDebouncedInOfflinePackArea(true);
             setOfflineFocusRequest((prev) => ({ packId: pack.id, seq: (prev?.seq ?? 0) + 1 }));
           }
         } else {
@@ -406,8 +353,6 @@ export default function App() {
       if (!activeOfflinePacksRef.current.some((pack) => pack.id === packId)) return;
 
       if (sourceSelectionModeRef.current === 'auto' && !canUseLocalPc) {
-        autoOfflineGraceUntilRef.current = Date.now() + 2500;
-        setDebouncedInOfflinePackArea(true);
       } else if (sourceSelectionModeRef.current !== 'offline') {
         setSourceSelectionMode('offline');
         saveSourceSelectionMode('offline');
@@ -838,6 +783,7 @@ export default function App() {
         activeOfflinePacks={activeOfflinePacks}
         offlineFocusRequest={offlineFocusRequest}
         restrictOfflineBounds={!isOnline || sourceSelectionMode === 'offline'}
+        allowOnlineFallback={allowOnlineFallback}
         layers={layers}
         isPlanningMode={isPlanningMode}
         waypoints={waypoints}
